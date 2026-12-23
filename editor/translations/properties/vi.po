@@ -37,13 +37,14 @@
 # Khắc Vinh Vũ <vukhacvinh31@gmail.com>, 2026.
 # Lý Hoàng Bách <bachmeme1212@gmail.com>, 2026.
 # Nguyễn Thị Đào <kenhcuatoilaan@gmail.com>, 2026.
+# The Earth <winterwolfvn123@gmail.com>, 2026.
 msgid ""
 msgstr ""
 "Project-Id-Version: Godot Engine properties\n"
 "Report-Msgid-Bugs-To: https://github.com/godotengine/godot\n"
 "POT-Creation-Date: \n"
-"PO-Revision-Date: 2026-06-25 13:02+0000\n"
-"Last-Translator: Nguyễn Thị Đào <kenhcuatoilaan@gmail.com>\n"
+"PO-Revision-Date: 2026-07-26 09:02+0000\n"
+"Last-Translator: The Earth <winterwolfvn123@gmail.com>\n"
 "Language-Team: Vietnamese <https://hosted.weblate.org/projects/godot-engine/"
 "godot-properties/vi/>\n"
 "Language: vi\n"
@@ -51,7 +52,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
-"X-Generator: Weblate 2026.7.dev0\n"
+"X-Generator: Weblate 2026.8.dev0\n"
 
 msgid "Application"
 msgstr "Ứng dụng"
@@ -459,7 +460,7 @@ msgid "Use Ambient"
 msgstr "Sử dụng Ambient"
 
 msgid "Enable Long Press as Right Click"
-msgstr "Bật Dài Nhấn khi Nhấp chuột phải"
+msgstr "Bật nhấn giữ lâu thành chuột phải"
 
 msgid "Enable Pan and Scale Gestures"
 msgstr "Kích hoạt Cử chỉ Xoay và Thu phóng"
@@ -470,14 +471,26 @@ msgstr "Trục cuộn đầu vào quay"
 msgid "Navigation"
 msgstr "Điều hướng"
 
+msgid "World"
+msgstr "Thế giới"
+
+msgid "Map Use Async Iterations"
+msgstr "Sử dụng lặp không đồng bộ của Map"
+
+msgid "Region Use Async Iterations"
+msgstr "Vùng sử dụng các phép lặp không đồng bộ"
+
 msgid "Avoidance Use High Priority Threads"
 msgstr "Tránh sử dụng luồng có mức độ ưu tiên cao"
 
 msgid "Pathfinding"
 msgstr "Tìm đường"
 
+msgid "Max Threads"
+msgstr "Luồng tối đa"
+
 msgid "Baking"
-msgstr "Tính Toán Sẵn"
+msgstr "Tính toán sẵn"
 
 msgid "Use Crash Prevention Checks"
 msgstr "Sử dụng Kiểm tra phòng ngừa sự cố"
@@ -495,7 +508,7 @@ msgid "Delta Smoothing"
 msgstr "Làm Mượt Delta"
 
 msgid "Print Error Messages"
-msgstr "In thông điệp lỗi"
+msgstr "In tin nhắn lỗi"
 
 msgid "Print to stdout"
 msgstr "In ra đầu ra tiêu chuẩn"
@@ -527,11 +540,32 @@ msgstr "Bỏ qua tay cầm khi ứng dụng chạy nền"
 msgid "Legacy Just Pressed Behavior"
 msgstr "Hành vi Just Pressed cũ"
 
+msgid "Sensors"
+msgstr "Cảm biến"
+
+msgid "Enable Accelerometer"
+msgstr "Bật cảm biến gia tốc"
+
+msgid "Enable Gravity"
+msgstr "Kích hoạt trọng lực"
+
+msgid "Enable Gyroscope"
+msgstr "Kích hoạt con quay hồi chuyển"
+
+msgid "Enable Magnetometer"
+msgstr "Kích hoạt cảm biến từ trường"
+
+msgid "Joypads"
+msgstr "Tay cầm"
+
 msgid "Device"
 msgstr "Thiết bị"
 
+msgid "Window ID"
+msgstr "ID cửa sổ"
+
 msgid "Command or Control Autoremap"
-msgstr "Lệnh hoặc Kiểm soát Autoremap"
+msgstr "Lệnh hoặc Điều khiển Autoremap"
 
 msgid "Alt Pressed"
 msgstr "Phím Alt Đã Được Ấn"
@@ -596,8 +630,14 @@ msgstr "Đảo ngược bút"
 msgid "Relative"
 msgstr "Tương đối"
 
+msgid "Screen Relative"
+msgstr "Tương đối trên màn hình"
+
 msgid "Velocity"
 msgstr "Vận tốc"
+
+msgid "Screen Velocity"
+msgstr "Vận tốc trên màn hình"
 
 msgid "Axis"
 msgstr "Trục"
@@ -623,11 +663,26 @@ msgstr "Delta"
 msgid "Channel"
 msgstr "Kênh"
 
+msgid "Pitch"
+msgstr "Tỷ lệ"
+
 msgid "Instrument"
 msgstr "Nhạc cụ"
 
+msgid "Controller Number"
+msgstr "Số điều khiển"
+
 msgid "Controller Value"
 msgstr "Giá trị bộ điều khiển"
+
+msgid "Events"
+msgstr "Nội dung"
+
+msgid "Include Navigational"
+msgstr "Bao gồm điều hướng"
+
+msgid "Include Hidden"
+msgstr "Bao gồm ẩn"
 
 msgid "Big Endian"
 msgstr "Big Endian"
@@ -636,10 +691,10 @@ msgid "Blocking Mode Enabled"
 msgstr "Đã bật chế độ chặn"
 
 msgid "Connection"
-msgstr "Kết Nối­­"
+msgstr "Kết Nối"
 
 msgid "Read Chunk Size"
-msgstr "Kích thước đoạn đọc"
+msgstr "Kích thước đọc Chunk"
 
 msgid "Data"
 msgstr "Dữ liệu"
@@ -668,11 +723,29 @@ msgstr "Đường dẫn"
 msgid "Data Array"
 msgstr "Mảng dữ liệu"
 
+msgid "Max Pending Connections"
+msgstr "Số lượng kết nối tối đa đang chờ xử lý"
+
 msgid "Region"
 msgstr "Khu vực"
 
+msgid "Offset"
+msgstr "Độ dời"
+
 msgid "Cell Size"
 msgstr "Kích thước ô"
+
+msgid "Cell Shape"
+msgstr "Hình dạng ô"
+
+msgid "Jumping Enabled"
+msgstr "Chức năng nhảy đã được kích hoạt"
+
+msgid "Default Compute Heuristic"
+msgstr "Thuật toán tính toán mặc định"
+
+msgid "Default Estimate Heuristic"
+msgstr "Phương pháp ước tính mặc định"
 
 msgid "Seed"
 msgstr "Số nguồn"
@@ -706,6 +779,12 @@ msgstr "Nhóm công nhân"
 
 msgid "Low Priority Thread Ratio"
 msgstr "Tỷ lệ luồng ưu tiên thấp"
+
+msgid "Target"
+msgstr "Mục tiêu"
+
+msgid "Subject"
+msgstr "Chủ đề"
 
 msgid "Locale"
 msgstr "Vùng vị trí"
@@ -791,12 +870,6 @@ msgstr "Tiện ích"
 msgid "Increased Memory Limit"
 msgstr "Tăng giới hạn bộ nhớ"
 
-msgid "Performance Gaming Tier"
-msgstr "Hiệu suất chơi game Cấp độ"
-
-msgid "Performance A 12"
-msgstr "Hiệu suất A 12"
-
 msgid "Enabled"
 msgstr "Bật"
 
@@ -835,6 +908,12 @@ msgstr "Tùy chọn"
 
 msgid "Editing Integer"
 msgstr "Chỉnh Sửa Số Nguyên"
+
+msgid "Updown"
+msgstr "Lên xuống"
+
+msgid "Grabber"
+msgstr "Ghi lại"
 
 msgid "Make Unique"
 msgstr "Duy nhất"
@@ -977,14 +1056,14 @@ msgstr "Giới hạn"
 msgid "Layout"
 msgstr "Bố cục"
 
-msgid "Fix Alpha Border"
-msgstr "Sửa đường viền Alpha"
-
 msgid "Normal Map"
 msgstr "Bản đồ chuẩn"
 
 msgid "Roughness"
 msgstr "Độ nhám"
+
+msgid "Fix Alpha Border"
+msgstr "Sửa đường viền Alpha"
 
 msgid "HDR as sRGB"
 msgstr "HDR dưới dạng sRGB"
@@ -1045,15 +1124,6 @@ msgstr "Xuất ra"
 
 msgid "Version Control"
 msgstr "Theo dõi phiên bản"
-
-msgid "ID"
-msgstr "ID"
-
-msgid "Alternative ID"
-msgstr "ID thay thế"
-
-msgid "Speed"
-msgstr "Tốc độ"
 
 msgid "Editors"
 msgstr "Trình chỉnh sửa"
@@ -1142,11 +1212,11 @@ msgstr "Nhập tài nguyên khi không tập trung"
 msgid "Update Continuously"
 msgstr "Cập nhật Liên tục"
 
-msgid "Derive Script Globals by Name"
-msgstr "Dẫn xuất toàn cục tập lệnh theo tên"
-
 msgid "Scene Tree"
 msgstr "Cây chứa cảnh"
+
+msgid "Derive Script Globals by Name"
+msgstr "Dẫn xuất toàn cục tập lệnh theo tên"
 
 msgid "Inspector"
 msgstr "Quan Sát Viên"
@@ -2048,8 +2118,53 @@ msgstr "Độ mạnh va chạm"
 msgid "Next"
 msgstr "Tiếp theo"
 
-msgid "Subject"
-msgstr "Chủ đề"
+msgid "ID"
+msgstr "ID"
+
+msgid "Alternative ID"
+msgstr "ID thay thế"
+
+msgid "Speed"
+msgstr "Tốc độ"
+
+msgid "X Draw Order Reversed"
+msgstr "Thứ tự vẽ X bị đảo ngược"
+
+msgid "Use Kinematic Bodies"
+msgstr "Sử dụng Vật thể động học"
+
+msgid "Terrains"
+msgstr "Địa hình"
+
+msgid "UV Clipping"
+msgstr "Cắt UV"
+
+msgid "Points"
+msgstr "Các Điểm"
+
+msgid "One Way"
+msgstr "Một chiều"
+
+msgid "Flip H"
+msgstr "Hiện tại"
+
+msgid "Flip V"
+msgstr "Âm lượng dB"
+
+msgid "Transpose"
+msgstr "Chuyển vị"
+
+msgid "Z Index"
+msgstr "Chỉ số Z"
+
+msgid "Terrain"
+msgstr "Địa hình"
+
+msgid "Miscellaneous"
+msgstr "Khác"
+
+msgid "Probability"
+msgstr "Xác suất"
 
 msgid "Discover Multicast If"
 msgstr "Khám phá đa hướng nếu"
@@ -2170,6 +2285,12 @@ msgstr "Họ thiết bị mục tiêu"
 
 msgid "Storyboard"
 msgstr "Storyboard"
+
+msgid "Performance Gaming Tier"
+msgstr "Hiệu suất chơi game Cấp độ"
+
+msgid "Performance A 12"
+msgstr "Hiệu suất A 12"
 
 msgid "Spotlight 80 X 80"
 msgstr "Spotlight 80 X 80"
@@ -2315,12 +2436,6 @@ msgstr "D3D12 Agility SDK Multiarch"
 msgid "D3D12 Agility SDK Multiarch"
 msgstr "Khung"
 
-msgid "Flip H"
-msgstr "Hiện tại"
-
-msgid "Flip V"
-msgstr "Âm lượng dB"
-
 msgid "Stream Paused"
 msgstr "Độ suy giảm"
 
@@ -2368,9 +2483,6 @@ msgstr "Hình dạng"
 
 msgid "Rect Extents"
 msgstr "Căn chỉnh Y"
-
-msgid "Points"
-msgstr "Các Điểm"
 
 msgid "Colors"
 msgstr "Màu"
@@ -2584,12 +2696,6 @@ msgstr "Hframes"
 
 msgid "Vframes"
 msgstr "Vframes"
-
-msgid "X Draw Order Reversed"
-msgstr "Thứ tự vẽ X bị đảo ngược"
-
-msgid "Use Kinematic Bodies"
-msgstr "Sử dụng Vật thể động học"
 
 msgid "Unit Size"
 msgstr "Kích thước đơn vị"
@@ -2813,9 +2919,6 @@ msgstr "Mạng lưới Ngưỡng LOD"
 msgid "Deprecated"
 msgstr "Đã lỗi thời"
 
-msgid "Target"
-msgstr "Mục tiêu"
-
 msgid "Use Magnet"
 msgstr "Sử dụng Nam châm"
 
@@ -2824,6 +2927,9 @@ msgstr "Nam châm"
 
 msgid "Influence"
 msgstr "Ảnh hưởng"
+
+msgid "Max Length"
+msgstr "Độ dài tối đa"
 
 msgid "Custom AABB"
 msgstr "AABB tùy chỉnh"
@@ -2900,6 +3006,18 @@ msgstr "Cho phép Nhả"
 msgid "Text Overrun Behavior"
 msgstr "Hành vi tràn văn bản"
 
+msgid "Hover"
+msgstr "Di chuột"
+
+msgid "Align to Largest Stylebox"
+msgstr "Căn chỉnh theo hộp kiểu lớn nhất"
+
+msgid "Radio Unchecked"
+msgstr "Radio Chưa kiểm tra"
+
+msgid "Radio Unchecked Disabled"
+msgstr "Radio Chưa kiểm tra Đã tắt"
+
 msgid "Symbol Lookup on Click"
 msgstr "Tra cứu biểu tượng khi nhấp"
 
@@ -2912,8 +3030,44 @@ msgstr "Tiền tố tự động"
 msgid "Pairs"
 msgstr "Cặp"
 
+msgid "Code Folding Color"
+msgstr "Màu đường thực thi"
+
+msgid "Folded EOL Icon"
+msgstr "Biểu tượng EOL đã gập lại"
+
+msgid "Executing Line Color"
+msgstr "Màu điểm ngắt"
+
+msgid "Completion Scroll Color"
+msgstr "Màu cuộn hoàn thành"
+
+msgid "Completion Existing Color"
+msgstr "Màu hiện tại của hoàn thành"
+
+msgid "Line Length Guideline Color"
+msgstr "Dòng hiện tại Màu sắc"
+
+msgid "Brace Mismatch Color"
+msgstr "Màu dấu ngoặc nhọn"
+
 msgid "Can Add Swatches"
 msgstr "Có thể thêm mẫu"
+
+msgid "Center Slider Grabbers"
+msgstr "Thanh trượt Grabber ở giữa"
+
+msgid "Screen Picker"
+msgstr "Bộ chọn màn hình"
+
+msgid "Bar Arrow"
+msgstr "Mũi tên thanh"
+
+msgid "Sample BG"
+msgstr "BG mẫu"
+
+msgid "Overbright Indicator"
+msgstr "Chỉ báo quá sáng"
 
 msgid "Constants"
 msgstr "Các hằng số"
@@ -2939,14 +3093,38 @@ msgstr "Truy cập"
 msgid "Filters"
 msgstr "Bộ lọc"
 
+msgid "Reload"
+msgstr "Tải lại"
+
+msgid "File"
+msgstr "Tệp"
+
 msgid "Show Grid"
 msgstr "Điền ngược"
 
 msgid "Toolbar Menu"
 msgstr "Bước thu nhỏ"
 
+msgid "Menu Panel"
+msgstr "Bảng điều khiển menu"
+
+msgid "Snapping Toggle"
+msgstr "Chuyển đổi chụp"
+
+msgid "Minimap Toggle"
+msgstr "Bản đồ thu nhỏ Chuyển đổi"
+
+msgid "Port Hotzone Inner Extent"
+msgstr "Mép cổng Hotzone bên trong"
+
+msgid "Port Hotzone Outer Extent"
+msgstr "Mở rộng bên ngoài cổng Hotzone"
+
 msgid "Ignore Invalid Connection Type"
 msgstr "Bỏ qua Loại kết nối không hợp lệ"
+
+msgid "Slot"
+msgstr "Khe"
 
 msgid "Select Mode"
 msgstr "Chế độ chọn"
@@ -2969,6 +3147,12 @@ msgstr "Chiều rộng cột cố định"
 msgid "Icon Mode"
 msgstr "Chế độ biểu tượng"
 
+msgid "Cursor Unfocused"
+msgstr "Con trỏ không được lấy nét"
+
+msgid "Cursor"
+msgstr "Con trỏ"
+
 msgid "Ellipsis Char"
 msgstr "Ký tự dấu ba chấm"
 
@@ -2983,9 +3167,6 @@ msgstr "Số dòng tối đa có thể nhìn thấy"
 
 msgid "Placeholder Text"
 msgstr "Văn bản giữ chỗ"
-
-msgid "Max Length"
-msgstr "Độ dài tối đa"
 
 msgid "Context Menu Enabled"
 msgstr "Menu ngữ cảnh được bật"
@@ -3002,6 +3183,12 @@ msgstr "Ghi chú giữa"
 msgid "Secret"
 msgstr "Bí mật"
 
+msgid "Caret Color"
+msgstr "Màu dấu nháy"
+
+msgid "Clear"
+msgstr "Xoá"
+
 msgid "Underline"
 msgstr "Gạch chân"
 
@@ -3017,6 +3204,9 @@ msgstr "Trục kéo dài"
 msgid "Fit to Longest Item"
 msgstr "Vừa với mục dài nhất"
 
+msgid "Arrow"
+msgstr "Mũi tên"
+
 msgid "Submenu Popup Delay"
 msgstr "Trì hoãn bật lên của menu phụ"
 
@@ -3025,6 +3215,18 @@ msgstr "ID menu hệ thống"
 
 msgid "Prefer Native Menu"
 msgstr "Ưu tiên Menu gốc"
+
+msgid "Labeled Separator Left"
+msgstr "Dấu phân cách có nhãn bên trái"
+
+msgid "Labeled Separator Right"
+msgstr "Dấu phân cách có nhãn bên phải"
+
+msgid "Submenu"
+msgstr "Bảng chọn phụ"
+
+msgid "Background"
+msgstr "Nền"
 
 msgid "Allow Greater"
 msgstr "Cho phép lớn hơn"
@@ -3050,6 +3252,24 @@ msgstr "Meta gạch chân"
 msgid "Hint Underlined"
 msgstr "Gợi ý gạch chân"
 
+msgid "Bold Italics Font"
+msgstr "Phông chữ in đậm"
+
+msgid "Table Odd Row BG"
+msgstr "BG hàng lẻ của bảng"
+
+msgid "Table Even Row BG"
+msgstr "BG hàng chẵn của bảng"
+
+msgid "Increment Pressed"
+msgstr "Tăng dần đã nhấn"
+
+msgid "Decrement"
+msgstr "Giảm dần"
+
+msgid "Decrement Pressed"
+msgstr "Giảm dần Nhấn"
+
 msgid "Follow Focus"
 msgstr "Theo dõi tiêu điểm"
 
@@ -3059,8 +3279,26 @@ msgstr "Vùng chết cuộn mặc định"
 msgid "Scrollable"
 msgstr "Có thể cuộn"
 
+msgid "Grabber Area"
+msgstr "Khu vực Grabber"
+
+msgid "Grabber Area Highlight"
+msgstr "Đánh dấu khu vực Grabber"
+
+msgid "Tick"
+msgstr "Đánh dấu"
+
+msgid "Format"
+msgstr "Định dạng"
+
 msgid "Dragger Visibility"
 msgstr "Khả năng hiển thị của trình kéo"
+
+msgid "H Grabber"
+msgstr "H Grabber"
+
+msgid "V Grabber"
+msgstr "V Grabber"
 
 msgid "Tab Close Display Policy"
 msgstr "Chính sách hiển thị đóng tab"
@@ -3068,11 +3306,17 @@ msgstr "Chính sách hiển thị đóng tab"
 msgid "Scrolling Enabled"
 msgstr "Bật cuộn"
 
+msgid "Close"
+msgstr "Đóng"
+
 msgid "Tabs Visible"
 msgstr "Tab có thể nhìn thấy"
 
 msgid "Use Hidden Tabs for Min Size"
 msgstr "Sử dụng tab ẩn để có kích thước tối thiểu"
+
+msgid "Menu"
+msgstr "Menu"
 
 msgid "Past End of File"
 msgstr "Kết thúc tệp trước"
@@ -3083,14 +3327,14 @@ msgstr "Di chuyển khi nhấp chuột phải"
 msgid "Syntax Highlighter"
 msgstr "Nổi màu cú pháp"
 
+msgid "Tab"
+msgstr "Tab"
+
 msgid "Text Edit Idle Detect (sec)"
 msgstr "Phát hiện trạng thái nhàn rỗi khi chỉnh sửa văn bản (giây)"
 
 msgid "Text Edit Undo Stack Max Size"
 msgstr "Kích thước tối đa của ngăn xếp hoàn tác chỉnh sửa văn bản"
-
-msgid "Hover"
-msgstr "Di chuột"
 
 msgid "Radial Fill"
 msgstr "Điền màu"
@@ -3113,6 +3357,9 @@ msgstr "Tiêu đề cột có thể nhìn thấy"
 msgid "Drop Mode Flags"
 msgstr "Cờ chế độ thả"
 
+msgid "Custom Button Font Highlight"
+msgstr "Nét phông chữ nút tùy chỉnh Tô sáng"
+
 msgid "Audio Track"
 msgstr "Rãnh âm thanh"
 
@@ -3121,9 +3368,6 @@ msgstr "Tạm dừng"
 
 msgid "Show Behind Parent"
 msgstr "Hiển thị phía sau phần cha"
-
-msgid "Z Index"
-msgstr "Chỉ số Z"
 
 msgid "Use Parent Material"
 msgstr "Sử dụng vật liệu phần cha"
@@ -3179,9 +3423,6 @@ msgstr "Ánh sáng và bóng đổ"
 msgid "SDF"
 msgstr "SDF"
 
-msgid "Menu"
-msgstr "Menu"
-
 msgid "Own World 3D"
 msgstr "Thế giới riêng 3D"
 
@@ -3227,6 +3468,12 @@ msgstr "Không thể lấy nét"
 msgid "Mouse Passthrough"
 msgstr "Di chuyển chuột"
 
+msgid "Embedded Border"
+msgstr "Đường viền nhúng"
+
+msgid "Embedded Unfocused Border"
+msgstr "Đường viền không lấy nét nhúng"
+
 msgid "Parsed Geometry Type"
 msgstr "Loại hình học đã phân tích"
 
@@ -3254,27 +3501,6 @@ msgstr "Độ dài chuỗi dữ liệu FABRIK"
 msgid "Jiggle Data Chain Length"
 msgstr "Độ dài chuỗi dữ liệu Jiggle"
 
-msgid "Terrains"
-msgstr "Địa hình"
-
-msgid "UV Clipping"
-msgstr "Cắt UV"
-
-msgid "One Way"
-msgstr "Một chiều"
-
-msgid "Transpose"
-msgstr "Chuyển vị"
-
-msgid "Terrain"
-msgstr "Địa hình"
-
-msgid "Miscellaneous"
-msgstr "Khác"
-
-msgid "Probability"
-msgstr "Xác suất"
-
 msgid "Density"
 msgstr "Mật độ"
 
@@ -3283,9 +3509,6 @@ msgstr "Mờ dần cạnh"
 
 msgid "Map Width"
 msgstr "Chiều rộng bản đồ"
-
-msgid "Item"
-msgstr "Mục"
 
 msgid "Subdivide Width"
 msgstr "Chiều rộng chia nhỏ"
@@ -3329,8 +3552,11 @@ msgstr "Độ đục"
 msgid "Fallback Environment"
 msgstr "Môi trường dự phòng"
 
-msgid "Format"
-msgstr "Định dạng"
+msgid "Buffer Length"
+msgstr "Độ dài bộ đệm"
+
+msgid "Random Volume Offset dB"
+msgstr "Độ lệch âm lượng ngẫu nhiên dB"
 
 msgid "Stereo"
 msgstr "Âm thanh nổi"
@@ -3370,9 +3596,6 @@ msgstr "Cần hiệu ứng phản chiếu riêng biệt"
 
 msgid "Bake Interval"
 msgstr "Khoảng thời gian Bake"
-
-msgid "Background"
-msgstr "Nền"
 
 msgid "Canvas Max Layer"
 msgstr "Lớp Canvas Max"
@@ -3590,153 +3813,6 @@ msgstr "Màu tô sáng từ"
 msgid "Symbol Color"
 msgstr "Màu biểu tượng"
 
-msgid "File"
-msgstr "Tệp"
-
-msgid "Align to Largest Stylebox"
-msgstr "Căn chỉnh theo hộp kiểu lớn nhất"
-
-msgid "Arrow"
-msgstr "Mũi tên"
-
-msgid "Radio Unchecked"
-msgstr "Radio Chưa kiểm tra"
-
-msgid "Radio Unchecked Disabled"
-msgstr "Radio Chưa kiểm tra Đã tắt"
-
-msgid "Caret Color"
-msgstr "Màu dấu nháy"
-
-msgid "Clear"
-msgstr "Xoá"
-
-msgid "Tab"
-msgstr "Tab"
-
-msgid "Folded EOL Icon"
-msgstr "Biểu tượng EOL đã gập lại"
-
-msgid "Completion Existing Color"
-msgstr "Màu hiện tại của hoàn thành"
-
-msgid "Completion Scroll Color"
-msgstr "Màu cuộn hoàn thành"
-
-msgid "Executing Line Color"
-msgstr "Màu điểm ngắt"
-
-msgid "Code Folding Color"
-msgstr "Màu đường thực thi"
-
-msgid "Brace Mismatch Color"
-msgstr "Màu dấu ngoặc nhọn"
-
-msgid "Line Length Guideline Color"
-msgstr "Dòng hiện tại Màu sắc"
-
-msgid "Grabber"
-msgstr "Ghi lại"
-
-msgid "Increment Pressed"
-msgstr "Tăng dần đã nhấn"
-
-msgid "Decrement"
-msgstr "Giảm dần"
-
-msgid "Decrement Pressed"
-msgstr "Giảm dần Nhấn"
-
-msgid "Grabber Area"
-msgstr "Khu vực Grabber"
-
-msgid "Grabber Area Highlight"
-msgstr "Đánh dấu khu vực Grabber"
-
-msgid "Tick"
-msgstr "Đánh dấu"
-
-msgid "Updown"
-msgstr "Lên xuống"
-
-msgid "Embedded Border"
-msgstr "Đường viền nhúng"
-
-msgid "Embedded Unfocused Border"
-msgstr "Đường viền không lấy nét nhúng"
-
-msgid "Close"
-msgstr "Đóng"
-
-msgid "Reload"
-msgstr "Tải lại"
-
-msgid "Labeled Separator Left"
-msgstr "Dấu phân cách có nhãn bên trái"
-
-msgid "Labeled Separator Right"
-msgstr "Dấu phân cách có nhãn bên phải"
-
-msgid "Submenu"
-msgstr "Bảng chọn phụ"
-
-msgid "Slot"
-msgstr "Khe"
-
-msgid "Cursor"
-msgstr "Con trỏ"
-
-msgid "Cursor Unfocused"
-msgstr "Con trỏ không được lấy nét"
-
-msgid "Custom Button Font Highlight"
-msgstr "Nét phông chữ nút tùy chỉnh Tô sáng"
-
-msgid "Center Slider Grabbers"
-msgstr "Thanh trượt Grabber ở giữa"
-
-msgid "Screen Picker"
-msgstr "Bộ chọn màn hình"
-
-msgid "Sample BG"
-msgstr "BG mẫu"
-
-msgid "Overbright Indicator"
-msgstr "Chỉ báo quá sáng"
-
-msgid "Bar Arrow"
-msgstr "Mũi tên thanh"
-
-msgid "Bold Italics Font"
-msgstr "Phông chữ in đậm"
-
-msgid "Table Odd Row BG"
-msgstr "BG hàng lẻ của bảng"
-
-msgid "Table Even Row BG"
-msgstr "BG hàng chẵn của bảng"
-
-msgid "H Grabber"
-msgstr "H Grabber"
-
-msgid "V Grabber"
-msgstr "V Grabber"
-
-msgid "Minimap Toggle"
-msgstr "Bản đồ thu nhỏ Chuyển đổi"
-
-msgid "Snapping Toggle"
-msgstr "Chuyển đổi chụp"
-
-msgid "Menu Panel"
-msgstr "Bảng điều khiển menu"
-
-msgid "Port Hotzone Inner Extent"
-msgstr "Mép cổng Hotzone bên trong"
-
-msgid "Port Hotzone Outer Extent"
-msgstr "Mở rộng bên ngoài cổng Hotzone"
-
 msgid "Fallback values"
 msgstr "Giá trị dự phòng"
 
@@ -3745,12 +3821,6 @@ msgstr "Kênh Disable Threshold dB"
 
 msgid "Video Delay Compensation (ms)"
 msgstr "Video Delay Compensation (ms)"
-
-msgid "Random Volume Offset dB"
-msgstr "Độ lệch âm lượng ngẫu nhiên dB"
-
-msgid "Buffer Length"
-msgstr "Độ dài bộ đệm"
 
 msgid "Voice Count"
 msgstr "Số lượng giọng nói"
@@ -3863,9 +3933,6 @@ msgstr "Khối lượng nghịch đảo"
 msgid "Total Angular Damp"
 msgstr "Độ ẩm góc tổng"
 
-msgid "Shape RID"
-msgstr "RID hình dạng"
-
 msgid "Sleep Threshold Linear"
 msgstr "Ngưỡng ngủ tuyến tính"
 
@@ -3877,6 +3944,9 @@ msgstr "Thời gian trước khi ngủ"
 
 msgid "Contact Max Allowed Penetration"
 msgstr "Độ xuyên thấu được phép tối đa tiếp xúc"
+
+msgid "Shape RID"
+msgstr "RID hình dạng"
 
 msgid "Principal Inertia Axes"
 msgstr "Trục quán tính chính"
