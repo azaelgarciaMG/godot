@@ -36,6 +36,7 @@
 #include "core/io/resource_importer.h"
 #include "core/object/class_db.h"
 #include "editor/editor_node.h"
+#include "editor/gaussian_splat_3d_editor_plugin.h"
 
 static void _editor_init() {
 	Ref<ResourceImporterGaussianSplat> importer;
@@ -50,6 +51,7 @@ void initialize_gaussian_splatting_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(ResourceImporterGaussianSplat);
 
 		EditorNode::add_init_callback(_editor_init);
+		EditorPlugins::add_by_type<GaussianSplat3DEditorPlugin>();
 	}
 #endif
 }

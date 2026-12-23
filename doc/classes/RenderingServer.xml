@@ -2045,13 +2045,23 @@
 				Sets a margin to increase the size of the AABB when culling objects from the view frustum. This allows you to avoid culling objects that fall outside the view frustum. Equivalent to [member GeometryInstance3D.extra_cull_margin].
 			</description>
 		</method>
-		<method name="instance_set_gaussian_splat_light_energy">
+		<method name="instance_set_gaussian_splat_baked_light">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
-			<param index="1" name="captured_light_energy" type="float" />
-			<param index="2" name="scene_light_energy" type="float" />
+			<param index="1" name="baked_light" type="PackedByteArray" />
 			<description>
-				Sets how much light the Gaussian splats of the instance keep from the capture, and receive from lights in the scene. Equivalent to [member GaussianSplat3D.captured_light_energy] and [member GaussianSplat3D.scene_light_energy].
+				Sets the baked light of each Gaussian splat of the instance, as linear colors in the [constant Image.FORMAT_RGBE9995] format. It's ignored if the number of splats is different, and can be empty to remove it. Lights with the [constant LIGHT_BAKE_STATIC] mode don't affect instances with baked light. Equivalent to [member GaussianSplat3D.baked_light].
+			</description>
+		</method>
+		<method name="instance_set_gaussian_splat_lighting">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="captured_light_color" type="Color" />
+			<param index="2" name="captured_light_energy" type="float" />
+			<param index="3" name="scene_light_energy" type="float" />
+			<param index="4" name="surface_shading" type="float" />
+			<description>
+				Sets how much light the Gaussian splats of the instance keep from the capture, and how they receive light from the scene. Equivalent to [member GaussianSplat3D.captured_light_color], [member GaussianSplat3D.captured_light_energy], [member GaussianSplat3D.scene_light_energy] and [member GaussianSplat3D.surface_shading].
 			</description>
 		</method>
 		<method name="instance_set_ignore_culling">

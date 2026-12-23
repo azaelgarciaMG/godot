@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 
 #define RB_SCOPE_GAUSSIAN_SPLATS SNAME("gaussian_splats")
+#define RB_TEX_GAUSSIAN_SPLAT_UNLIT_COLOR SNAME("unlit_color")
 #define RB_TEX_GAUSSIAN_SPLAT_SURFACE SNAME("surface")
 
 namespace RendererRD {
@@ -53,8 +54,8 @@ namespace RendererRD {
 // - Each tile goes through the list of its bin until all of its pixels are opaque.
 // - The result is lit by the scene if needed, and blended over it.
 //
-// Lighting works on the average distance of the splats covering each pixel, and is skipped entirely when
-// it wouldn't change anything.
+// Captured and baked light is part of the color of each splat. Lights in the scene work on the average
+// distance of the splats covering each pixel, and are skipped entirely when none of them matters.
 class GaussianSplats {
 	// Projection dispatches one thread per splat in groups of 256, up to the guaranteed limit of
 	// 65535 groups.
@@ -102,10 +103,12 @@ class GaussianSplats {
 		BIN_MODE_MAX,
 	};
 
-	// Variants of the shaders that take part in lighting.
+	// Variants of the shaders that take part in lighting by the scene.
 	enum LightingMode {
 		LIGHTING_MODE_DISABLED,
 		LIGHTING_MODE_ENABLED,
+		// Scene lights need the original color too if captured and baked light change it.
+		LIGHTING_MODE_ENABLED_WITH_UNLIT_COLOR,
 		LIGHTING_MODE_MAX,
 	};
 
@@ -126,10 +129,17 @@ class GaussianSplats {
 	};
 
 	struct LightingSettings {
-		float captured_light_energy;
 		float scene_light_energy;
 		uint32_t layer_mask;
-		uint32_t pad;
+		uint32_t skip_static_lights;
+		float surface_shading;
+	};
+
+	// The colors are only there if the unlit color is needed.
+	struct SplatSurface {
+		uint32_t slope;
+		uint32_t color_rg;
+		uint32_t color_b;
 	};
 
 	struct ProjectPushConstant {
@@ -140,6 +150,8 @@ class GaussianSplats {
 		uint32_t sh_stride;
 		uint32_t lighting_index;
 		uint32_t pad;
+		float captured_light[3];
+		float baked_light_energy;
 	};
 
 	struct SortPushConstant {
@@ -180,7 +192,7 @@ class GaussianSplats {
 		GDCLASS(ViewBuffers, RenderBufferCustomDataRD);
 
 		uint32_t splat_capacity = 0;
-		uint32_t slope_capacity = 0;
+		uint32_t surface_capacity = 0;
 		uint32_t offset_capacity = 0;
 		bool reading_entry_count = false;
 
@@ -194,9 +206,9 @@ class GaussianSplats {
 		RID sort_buffer;
 		RID offset_buffer;
 		RID entry_buffer;
-		// Only used for lighting.
+		// Only used for lighting by the scene.
 		RID lighting_uniform_buffer;
-		RID slope_buffer;
+		RID surface_buffer;
 
 		Size2i bin_grid;
 		uint32_t bin_size = 0;
@@ -244,16 +256,17 @@ class GaussianSplats {
 		PipelineCacheRD pipelines[LIGHTING_MODE_MAX];
 	} composite;
 
+	static LightingMode _get_lighting_mode(bool p_use_lighting, bool p_use_unlit_color);
 	static BinPushConstant _get_bin_push_constant(const Ref<ViewBuffers> &p_buffers, uint32_t p_level);
 	void _sort(const Ref<ViewBuffers> &p_buffers, uint32_t p_max_count);
 	void _bin(const Ref<ViewBuffers> &p_buffers);
-	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, const Size2i &p_size);
+	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_unlit_color, RID p_dest_surface, const Size2i &p_size);
 	// Lights the splats if there is a surface.
-	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_dest_framebuffer);
+	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_unlit_color, RID p_source_surface, RID p_dest_framebuffer);
 
 public:
 	// The resolved framebuffer is optional, and gets the same result as the destination.
-	void render(const RenderDataRD *p_render_data, const PagedArray<RID> &p_instances, bool p_has_lights, RID p_shadow_sampler, RID p_dest_framebuffer, RID p_resolved_framebuffer);
+	void render(const RenderDataRD *p_render_data, const PagedArray<RID> &p_instances, RID p_shadow_sampler, RID p_dest_framebuffer, RID p_resolved_framebuffer);
 
 	GaussianSplats(uint32_t p_max_directional_lights);
 	~GaussianSplats();

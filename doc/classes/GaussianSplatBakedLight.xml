@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GaussianSplatBakedLight" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Contains the baked light of a [GaussianSplat3D].
+	</brief_description>
+	<description>
+		Contains the light that static lights add to each splat of a [GaussianSplat3D]. This resource is created by baking light in the editor, see [member GaussianSplat3D.baked_light]. It depends on the place of the node in the scene, so it can only be shared between nodes that have the same splats, transform and lights.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_splat_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of splats that light was baked for.
+			</description>
+		</method>
+		<method name="get_splat_light" qualifiers="const">
+			<return type="Color" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the light of a splat, as a linear color that can be larger than [code]1.0[/code].
+			</description>
+		</method>
+	</methods>
+</class>

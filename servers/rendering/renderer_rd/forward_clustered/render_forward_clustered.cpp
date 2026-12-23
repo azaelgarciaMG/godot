@@ -2463,13 +2463,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (use_msaa && (scene_state.used_screen_texture || using_separate_specular || ce_pre_transparent_resolved_color)) {
 			resolved_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(rb->get_internal_texture());
 		}
-		bool has_lights = p_render_data->directional_light_count > 0;
-		if (current_cluster_builder) {
-			for (ClusterBuilderRD::ElementType type : { ClusterBuilderRD::ELEMENT_TYPE_OMNI_LIGHT, ClusterBuilderRD::ELEMENT_TYPE_SPOT_LIGHT, ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT }) {
-				has_lights = has_lights || current_cluster_builder->get_cluster_count_by_type(type) > 0;
-			}
-		}
-		gaussian_splats->render(p_render_data, *visible_gaussian_splats, has_lights, scene_shader.shadow_sampler, color_only_framebuffer, resolved_framebuffer);
+		gaussian_splats->render(p_render_data, *visible_gaussian_splats, scene_shader.shadow_sampler, color_only_framebuffer, resolved_framebuffer);
 	}
 
 	if (rb_data.is_valid() && using_upscaling) {

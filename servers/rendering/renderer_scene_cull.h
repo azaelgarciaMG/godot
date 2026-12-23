@@ -466,8 +466,10 @@ public:
 		uint32_t visibility_dependencies_depth = 0;
 		float transparency = 0.0f;
 		// Only used by Gaussian splats.
-		float captured_light_energy = 1.0f;
+		Color captured_light = Color(1, 1, 1); // Linear.
 		float scene_light_energy = 1.0f;
+		float splat_surface_shading = 0.0f;
+		Vector<uint8_t> splat_baked_light;
 		Scenario *scenario = nullptr;
 		SelfList<Instance> scenario_item;
 
@@ -1077,7 +1079,8 @@ public:
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode);
 
-	virtual void instance_set_gaussian_splat_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy);
+	virtual void instance_set_gaussian_splat_lighting(RID p_instance, const Color &p_captured_light_color, float p_captured_light_energy, float p_scene_light_energy, float p_surface_shading);
+	virtual void instance_set_gaussian_splat_baked_light(RID p_instance, const Vector<uint8_t> &p_baked_light);
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);

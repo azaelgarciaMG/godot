@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/color.h"
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
 #include "core/templates/paged_array.h"
@@ -93,9 +94,30 @@ public:
 		return packed;
 	}
 
+	static Quaternion unpack_rotation(uint32_t p_packed) {
+		const int largest = p_packed >> 30;
+		Quaternion rotation;
+		float squared_sum = 0.0f;
+		int shift = 0;
+		for (int i = 0; i < 4; i++) {
+			if (i != largest) {
+				const float component = (float((p_packed >> shift) & 1023) / 1023.0f - 0.5f) * float(Math::SQRT2);
+				rotation[i] = component;
+				squared_sum += component * component;
+				shift += 10;
+			}
+		}
+		rotation[largest] = Math::sqrt(MAX(1.0f - squared_sum, 0.0f));
+		return rotation.normalized();
+	}
+
 	static uint16_t pack_scale(float p_scale) {
 		const float normalized = (Math::log2(MAX(p_scale, 1e-30f)) - MIN_LOG_SCALE) / (MAX_LOG_SCALE - MIN_LOG_SCALE);
 		return uint16_t(CLAMP(Math::round(normalized * 65535.0f), 0.0f, 65535.0f));
+	}
+
+	static float unpack_scale(uint16_t p_packed) {
+		return Math::pow(2.0f, MIN_LOG_SCALE + float(p_packed) / 65535.0f * (MAX_LOG_SCALE - MIN_LOG_SCALE));
 	}
 
 	static uint32_t pack_sh_coefficient(float p_coefficient, float p_sh_scale) {
@@ -114,7 +136,9 @@ public:
 	virtual void gaussian_splat_instance_free(RID p_instance) {}
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
-	virtual void gaussian_splat_instance_set_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy) {}
+	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
+	// One value per splat, packed as RGBE9995. Ignored if the number of splats doesn't match.
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Vector<uint8_t> &p_baked_light) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

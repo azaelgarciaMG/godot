@@ -114,6 +114,11 @@ RID GaussianSplatStorage::gaussian_splat_instance_create(RID p_gaussian_splat) {
 }
 
 void GaussianSplatStorage::gaussian_splat_instance_free(RID p_instance) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	if (instance->baked_light_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance->baked_light_buffer);
+	}
 	instance_owner.free(p_instance);
 }
 
@@ -129,11 +134,30 @@ void GaussianSplatStorage::gaussian_splat_instance_set_layer_mask(RID p_instance
 	instance->layer_mask = p_mask;
 }
 
-void GaussianSplatStorage::gaussian_splat_instance_set_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy) {
+void GaussianSplatStorage::gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
-	instance->captured_light_energy = p_captured_light_energy;
+	instance->captured_light = p_captured_light;
 	instance->scene_light_energy = p_scene_light_energy;
+	instance->surface_shading = p_surface_shading;
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, const Vector<uint8_t> &p_baked_light) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	ERR_FAIL_COND(p_baked_light.size() % sizeof(uint32_t) != 0);
+
+	if (instance->baked_light_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance->baked_light_buffer);
+		instance->baked_light_buffer = RID();
+	}
+	instance->baked_light_count = 0;
+
+	if (!p_baked_light.is_empty()) {
+		instance->baked_light_buffer = RD::get_singleton()->storage_buffer_create(p_baked_light.size(), p_baked_light);
+		ERR_FAIL_COND_MSG(instance->baked_light_buffer.is_null(), "Unable to allocate video memory for the baked light of Gaussian splats.");
+		instance->baked_light_count = p_baked_light.size() / sizeof(uint32_t);
+	}
 }
 
 GaussianSplatStorage::GaussianSplatStorage() {

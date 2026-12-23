@@ -42,10 +42,10 @@ layout(set = 0, binding = 3, std430) restrict writeonly buffer SortBuffer {
 sort_buffer;
 
 #ifdef USE_LIGHTING
-layout(set = 0, binding = 4, std430) restrict writeonly buffer Slopes {
-	uint data[]; // Change of the distance per pixel, as half floats.
+layout(set = 0, binding = 4, std430) restrict writeonly buffer SplatSurfaces {
+	SplatSurface data[];
 }
-slopes;
+splat_surfaces;
 #endif
 
 layout(set = 1, binding = 0, std430) restrict readonly buffer Splats {
@@ -58,6 +58,12 @@ layout(set = 1, binding = 1, std430) restrict readonly buffer SphericalHarmonics
 }
 spherical_harmonics;
 
+// Light of each splat, see GaussianSplatBakedLight. Only has a dummy value if the energy is 0.
+layout(set = 1, binding = 2, std430) restrict readonly buffer BakedLight {
+	uint data[];
+}
+baked_light;
+
 layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
 	vec3 camera_position; // In the space of the splat cloud.
@@ -66,6 +72,8 @@ layout(push_constant, std430) uniform Params {
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
 	uint pad;
+	vec3 captured_light;
+	float baked_light_energy;
 }
 params;
 
@@ -142,6 +150,11 @@ vec3 evaluate_color(uint p_splat, vec3 p_constant, float p_sh_scale, vec3 p_dire
 	}
 
 	return max(vec3(0.5) + 0.28209479177387814 * p_constant + color * p_sh_scale, vec3(0.0));
+}
+
+vec3 unpack_rgb9e5(uint p_color) {
+	vec3 mantissa = vec3((uvec3(p_color) >> uvec3(0, 9, 18)) & 511u);
+	return mantissa * exp2(float(p_color >> 27) - 24.0);
 }
 
 mat3 quaternion_to_matrix(vec4 q) {
@@ -238,8 +251,16 @@ void main() {
 	vec2 color_b_sh_scale = unpackHalf2x16(splat.color_b_sh_scale);
 	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
 	vec3 color = evaluate_color(index, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
-	projected.color_rg = packHalf2x16(color.rg);
-	projected.color_ba = packHalf2x16(vec2(color.b, opacity));
+
+	// Light that doesn't depend on the pixel is applied here. The curve of sRGB is a power of a linear
+	// function, except for very dark colors, so this looks the same as lighting the blended color.
+	vec3 light = params.captured_light;
+	if (params.baked_light_energy > 0.0) {
+		light += unpack_rgb9e5(baked_light.data[index]) * params.baked_light_energy;
+	}
+	vec3 lit_color = light == vec3(1.0) ? color : linear_to_srgb(srgb_to_linear(color) * light);
+	projected.color_rg = packHalf2x16(lit_color.rg);
+	projected.color_ba = packHalf2x16(vec2(lit_color.b, opacity));
 
 	uint output_index = atomicAdd(state.data.visible_count, 1);
 	projected_splats.data[output_index] = projected;
@@ -250,7 +271,14 @@ void main() {
 	vec3 distance_axis = (orthogonal ? vec3(0.0, 0.0, -1.0) : view_position / view_distance) * transform;
 	vec2 covariance = vec2(dot(distance_axis, pixel_x), dot(distance_axis, pixel_y));
 	vec2 slope = vec2(c * covariance.x - b * covariance.y, a * covariance.y - b * covariance.x) / (a * c - b * b);
-	slopes.data[output_index] = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
+
+	SplatSurface surface;
+	surface.slope = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
+#ifdef USE_UNLIT_COLOR
+	surface.color_rg = packHalf2x16(color.rg);
+	surface.color_b = packHalf2x16(vec2(color.b, 0.0));
+#endif
+	splat_surfaces.data[output_index] = surface;
 #endif
 	// Distances are positive, so their bits sort like the values.
 	sort_buffer.data[output_index] = uvec2(floatBitsToUint(view_distance), output_index);

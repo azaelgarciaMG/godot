@@ -57,6 +57,23 @@ float pack_lighting_index(float p_distance, uint p_index) {
 // Slopes are stored relative to the distance, and scaled to make good use of half floats.
 #define SLOPE_SCALE 256.0
 
+// What lights in the scene need to know about a splat, besides what is in ProjectedSplat.
+struct SplatSurface {
+	uint slope; // Change of the distance per pixel, as half floats.
+#ifdef USE_UNLIT_COLOR
+	uint color_rg; // Color without captured and baked light, as sRGB-encoded half floats.
+	uint color_b;
+#endif
+};
+
+vec3 srgb_to_linear(vec3 p_color) {
+	return mix(pow((p_color + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), p_color * (1.0 / 12.92), lessThan(p_color, vec3(0.04045)));
+}
+
+vec3 linear_to_srgb(vec3 p_color) {
+	return mix(1.055 * pow(p_color, vec3(1.0 / 2.4)) - 0.055, p_color * 12.92, lessThan(p_color, vec3(0.0031308)));
+}
+
 struct SplatShape {
 	vec2 direction; // Of the longest axis.
 	vec2 half_size; // Along the longest and shortest axis, in pixels.

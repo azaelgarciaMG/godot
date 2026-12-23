@@ -31,17 +31,22 @@
 #pragma once
 
 #include "scene/3d/visual_instance_3d.h"
+#include "scene/resources/3d/gaussian_splat_baked_light.h"
 #include "scene/resources/3d/gaussian_splat_data.h"
 
 class GaussianSplat3D : public VisualInstance3D {
 	GDCLASS(GaussianSplat3D, VisualInstance3D);
 
 	Ref<GaussianSplatData> splats;
+	Ref<GaussianSplatBakedLight> baked_light;
+	Color captured_light_color = Color(1, 1, 1);
 	float captured_light_energy = 1.0;
 	float scene_light_energy = 1.0;
+	float surface_shading = 0.0;
 
 	void _splats_changed();
-	void _update_light_energy();
+	void _baked_light_changed();
+	void _update_lighting();
 
 protected:
 	static void _bind_methods();
@@ -50,11 +55,20 @@ public:
 	void set_splats(const Ref<GaussianSplatData> &p_splats);
 	Ref<GaussianSplatData> get_splats() const;
 
+	void set_captured_light_color(const Color &p_color);
+	Color get_captured_light_color() const;
+
 	void set_captured_light_energy(float p_energy);
 	float get_captured_light_energy() const;
 
 	void set_scene_light_energy(float p_energy);
 	float get_scene_light_energy() const;
+
+	void set_surface_shading(float p_amount);
+	float get_surface_shading() const;
+
+	void set_baked_light(const Ref<GaussianSplatBakedLight> &p_baked_light);
+	Ref<GaussianSplatBakedLight> get_baked_light() const;
 
 	virtual AABB get_aabb() const override;
 	virtual PackedStringArray get_configuration_warnings() const override;

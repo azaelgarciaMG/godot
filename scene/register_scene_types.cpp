@@ -774,6 +774,7 @@ void register_scene_types() {
 	GDREGISTER_CLASS(WorldEnvironment);
 	GDREGISTER_CLASS(FogVolume);
 	GDREGISTER_CLASS(GaussianSplatData);
+	GDREGISTER_CLASS(GaussianSplatBakedLight);
 	GDREGISTER_CLASS(GaussianSplat3D);
 	GDREGISTER_CLASS(FogMaterial);
 	GDREGISTER_CLASS(RemoteTransform3D);

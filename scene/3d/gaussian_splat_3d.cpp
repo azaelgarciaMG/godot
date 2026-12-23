@@ -37,6 +37,7 @@
 
 void GaussianSplat3D::_splats_changed() {
 	update_gizmos();
+	update_configuration_warnings();
 }
 
 void GaussianSplat3D::set_splats(const Ref<GaussianSplatData> &p_splats) {
@@ -66,13 +67,22 @@ Ref<GaussianSplatData> GaussianSplat3D::get_splats() const {
 	return splats;
 }
 
-void GaussianSplat3D::_update_light_energy() {
-	RS::get_singleton()->instance_set_gaussian_splat_light_energy(get_instance(), captured_light_energy, scene_light_energy);
+void GaussianSplat3D::_update_lighting() {
+	RS::get_singleton()->instance_set_gaussian_splat_lighting(get_instance(), captured_light_color, captured_light_energy, scene_light_energy, surface_shading);
+}
+
+void GaussianSplat3D::set_captured_light_color(const Color &p_color) {
+	captured_light_color = p_color;
+	_update_lighting();
+}
+
+Color GaussianSplat3D::get_captured_light_color() const {
+	return captured_light_color;
 }
 
 void GaussianSplat3D::set_captured_light_energy(float p_energy) {
 	captured_light_energy = MAX(p_energy, 0.0f);
-	_update_light_energy();
+	_update_lighting();
 }
 
 float GaussianSplat3D::get_captured_light_energy() const {
@@ -81,11 +91,48 @@ float GaussianSplat3D::get_captured_light_energy() const {
 
 void GaussianSplat3D::set_scene_light_energy(float p_energy) {
 	scene_light_energy = MAX(p_energy, 0.0f);
-	_update_light_energy();
+	_update_lighting();
 }
 
 float GaussianSplat3D::get_scene_light_energy() const {
 	return scene_light_energy;
+}
+
+void GaussianSplat3D::set_surface_shading(float p_amount) {
+	surface_shading = CLAMP(p_amount, 0.0f, 1.0f);
+	_update_lighting();
+}
+
+float GaussianSplat3D::get_surface_shading() const {
+	return surface_shading;
+}
+
+void GaussianSplat3D::_baked_light_changed() {
+	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() ? baked_light->get_data() : Vector<uint8_t>());
+	update_configuration_warnings();
+}
+
+void GaussianSplat3D::set_baked_light(const Ref<GaussianSplatBakedLight> &p_baked_light) {
+	if (baked_light == p_baked_light) {
+		return;
+	}
+
+	const Callable changed_callback = callable_mp(this, &GaussianSplat3D::_baked_light_changed);
+	if (baked_light.is_valid()) {
+		baked_light->disconnect_changed(changed_callback);
+	}
+
+	baked_light = p_baked_light;
+
+	if (baked_light.is_valid()) {
+		baked_light->connect_changed(changed_callback);
+	}
+
+	_baked_light_changed();
+}
+
+Ref<GaussianSplatBakedLight> GaussianSplat3D::get_baked_light() const {
+	return baked_light;
 }
 
 AABB GaussianSplat3D::get_aabb() const {
@@ -100,6 +147,8 @@ PackedStringArray GaussianSplat3D::get_configuration_warnings() const {
 	}
 	if (splats.is_null()) {
 		warnings.push_back(RTR("Nothing is visible because no splats have been assigned. Import a Gaussian splat PLY file and assign it to the \"splats\" property."));
+	} else if (baked_light.is_valid() && baked_light->get_splat_count() != splats->get_splat_count()) {
+		warnings.push_back(RTR("The baked light is ignored because it was made for different splats. Bake the lights again."));
 	}
 
 	return warnings;
@@ -109,15 +158,27 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_splats", "splats"), &GaussianSplat3D::set_splats);
 	ClassDB::bind_method(D_METHOD("get_splats"), &GaussianSplat3D::get_splats);
 
+	ClassDB::bind_method(D_METHOD("set_captured_light_color", "color"), &GaussianSplat3D::set_captured_light_color);
+	ClassDB::bind_method(D_METHOD("get_captured_light_color"), &GaussianSplat3D::get_captured_light_color);
+
 	ClassDB::bind_method(D_METHOD("set_captured_light_energy", "energy"), &GaussianSplat3D::set_captured_light_energy);
 	ClassDB::bind_method(D_METHOD("get_captured_light_energy"), &GaussianSplat3D::get_captured_light_energy);
 
 	ClassDB::bind_method(D_METHOD("set_scene_light_energy", "energy"), &GaussianSplat3D::set_scene_light_energy);
 	ClassDB::bind_method(D_METHOD("get_scene_light_energy"), &GaussianSplat3D::get_scene_light_energy);
 
+	ClassDB::bind_method(D_METHOD("set_surface_shading", "amount"), &GaussianSplat3D::set_surface_shading);
+	ClassDB::bind_method(D_METHOD("get_surface_shading"), &GaussianSplat3D::get_surface_shading);
+
+	ClassDB::bind_method(D_METHOD("set_baked_light", "baked_light"), &GaussianSplat3D::set_baked_light);
+	ClassDB::bind_method(D_METHOD("get_baked_light"), &GaussianSplat3D::get_baked_light);
+
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "splats", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatData::get_class_static()), "set_splats", "get_splats");
 
 	ADD_GROUP("Lighting", "");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "captured_light_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_captured_light_color", "get_captured_light_color");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "captured_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_captured_light_energy", "get_captured_light_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scene_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_scene_light_energy", "get_scene_light_energy");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_surface_shading", "get_surface_shading");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_light", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatBakedLight::get_class_static()), "set_baked_light", "get_baked_light");
 }

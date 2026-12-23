@@ -19,12 +19,13 @@ layout(set = 0, binding = 0) uniform sampler2D source_color;
 
 layout(location = 0) out vec4 frag_color;
 
+#include "gaussian_splat_inc.glsl"
+
 #ifdef USE_LIGHTING
 
 #include "../area_lights_inc.glsl"
 #include "../light_data_inc.glsl"
 #include "../scene_data_inc.glsl"
-#include "gaussian_splat_inc.glsl"
 
 layout(set = 0, binding = 1) uniform usampler2D source_surface;
 
@@ -35,16 +36,20 @@ view;
 
 // Must match GaussianSplats::LightingSettings.
 struct LightingSettings {
-	float captured_light_energy;
 	float scene_light_energy;
 	uint layer_mask;
-	uint pad;
+	uint skip_static_lights; // They are part of the baked light.
+	float surface_shading; // How much light depends on the direction that surfaces face.
 };
 
 layout(set = 0, binding = 3, std140) uniform Lighting {
 	LightingSettings data[MAX_LIGHTING_SETTINGS];
 }
 lighting;
+
+#ifdef USE_UNLIT_COLOR
+layout(set = 0, binding = 4) uniform sampler2D source_unlit_color;
+#endif
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 	SceneData data;
@@ -100,9 +105,9 @@ params;
 #define LIGHT_TYPE_AREA 2
 #define LIGHT_TYPE_COUNT 3
 
-// The following functions match how scene_forward_lights_inc.glsl lights geometry, except that they don't
-// use a normal. Splats don't have a reliable one, so they are lit as if they were facing the light. This
-// also means that there is no normal bias. Shadows are filtered, but don't get softer with the distance.
+// The following functions match how scene_forward_lights_inc.glsl lights geometry, except that splats are lit
+// as if they were facing the light, unless surface shading is used. The normal for that is only an estimate,
+// so there is no normal bias. Shadows are filtered, but don't get softer with the distance.
 
 float quick_hash(vec2 pos) {
 	const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
@@ -240,8 +245,16 @@ float get_omni_attenuation(float p_distance, float p_inv_range, float p_decay) {
 	return nd * pow(max(p_distance, 0.0001), -p_decay);
 }
 
-vec3 get_omni_light(LightData p_light, vec3 p_position, mat2 p_disk_rotation) {
-	float attenuation = get_omni_attenuation(distance(p_light.position, p_position), p_light.inv_radius, p_light.attenuation);
+// Returns how much of the light a surface gets from a direction. The normal is only used for surface shading.
+float get_incidence(vec3 p_normal, vec3 p_to_light, float p_surface_shading) {
+	return mix(1.0, max(dot(p_normal, p_to_light), 0.0), p_surface_shading);
+}
+
+vec3 get_omni_light(LightData p_light, vec3 p_position, vec3 p_normal, float p_surface_shading, mat2 p_disk_rotation) {
+	vec3 to_light = p_light.position - p_position;
+	float light_distance = length(to_light);
+	float attenuation = get_omni_attenuation(light_distance, p_light.inv_radius, p_light.attenuation);
+	attenuation *= get_incidence(p_normal, to_light / max(light_distance, 1e-6), p_surface_shading);
 	if (attenuation > 1e-6 && p_light.shadow_opacity > 0.001) {
 		// Omni lights use the direction to store the offset between the two halves of the shadow map.
 		attenuation *= get_paraboloid_shadow(p_light, p_position, p_light.direction.xy, p_light.inv_radius, p_disk_rotation);
@@ -249,20 +262,21 @@ vec3 get_omni_light(LightData p_light, vec3 p_position, mat2 p_disk_rotation) {
 	return p_light.color * (attenuation / M_PI);
 }
 
-vec3 get_spot_light(LightData p_light, vec3 p_position, mat2 p_disk_rotation) {
+vec3 get_spot_light(LightData p_light, vec3 p_position, vec3 p_normal, float p_surface_shading, mat2 p_disk_rotation) {
 	vec3 to_light = p_light.position - p_position;
 	float light_distance = length(to_light);
 	float attenuation = get_omni_attenuation(light_distance, p_light.inv_radius, p_light.attenuation);
 	float scos = max(dot(-to_light / max(light_distance, 1e-6), p_light.direction), p_light.cone_angle);
 	float spot_rim = max(1e-4, (1.0 - scos) / (1.0 - p_light.cone_angle));
 	attenuation *= 1.0 - pow(spot_rim, p_light.cone_attenuation);
+	attenuation *= get_incidence(p_normal, to_light / max(light_distance, 1e-6), p_surface_shading);
 	if (attenuation > 1e-6 && p_light.shadow_opacity > 0.001) {
 		attenuation *= get_spot_shadow(p_light, p_position, p_disk_rotation);
 	}
 	return p_light.color * (attenuation / M_PI);
 }
 
-vec3 get_area_light(LightData p_light, vec3 p_position, mat2 p_disk_rotation) {
+vec3 get_area_light(LightData p_light, vec3 p_position, vec3 p_normal, float p_surface_shading, mat2 p_disk_rotation) {
 	vec3 from_light = p_position - p_light.position;
 	float width = length(p_light.area_width);
 	float height = length(p_light.area_height);
@@ -299,22 +313,36 @@ vec3 get_area_light(LightData p_light, vec3 p_position, mat2 p_disk_rotation) {
 	points[2] = -from_light + half_width + half_height;
 	points[3] = -from_light - half_width + half_height;
 
+	// There is no single direction to the light, so this turns the surface instead.
+	vec3 normal = mix(to_light / light_distance, p_normal, p_surface_shading);
+	float normal_length = length(normal);
+	if (normal_length < 1e-4) {
+		return vec3(0.0);
+	}
+
 	float diffuse;
 	vec3 texture_color;
-	ltc_evaluate_diff(to_light / light_distance, points, p_light.projector_rect, p_light.cone_angle, area_light_atlas, linear_sampler_with_mipmaps, diffuse, texture_color);
+	ltc_evaluate_diff(normal / normal_length, points, p_light.projector_rect, p_light.cone_angle, area_light_atlas, linear_sampler_with_mipmaps, diffuse, texture_color);
 	return p_light.color * texture_color * (diffuse / M_TAU * attenuation);
 }
 
-vec3 get_scene_light(vec3 p_position, uint p_layer_mask) {
+bool affects_splats(uint p_light_mask, uint p_bake_mode, LightingSettings p_settings) {
+	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.skip_static_lights == 0 || p_bake_mode != LIGHT_BAKE_STATIC);
+}
+
+vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, LightingSettings p_settings) {
 	mat2 disk_rotation = get_disk_rotation();
 	vec3 light = vec3(0.0);
 
 	for (uint i = 0; i < params.directional_light_count; i++) {
-		if ((directional_lights.data[i].mask & p_layer_mask) == 0) {
+		if (!affects_splats(directional_lights.data[i].mask, directional_lights.data[i].bake_mode, p_settings)) {
 			continue;
 		}
-		float shadow = directional_lights.data[i].shadow_opacity > 0.001 ? get_directional_shadow(i, p_position, disk_rotation) : 1.0;
-		light += directional_lights.data[i].color * (directional_lights.data[i].energy / M_PI * shadow);
+		float incidence = get_incidence(p_normal, directional_lights.data[i].direction, p_surface_shading);
+		if (incidence > 0.0 && directional_lights.data[i].shadow_opacity > 0.001) {
+			incidence *= get_directional_shadow(i, p_position, disk_rotation);
+		}
+		light += directional_lights.data[i].color * (directional_lights.data[i].energy / M_PI * incidence);
 	}
 
 	uvec2 cluster_position = uvec2(gl_FragCoord.xy) >> params.cluster_shift;
@@ -337,15 +365,15 @@ vec3 get_scene_light(vec3 p_position, uint p_layer_mask) {
 				}
 
 				if (type == LIGHT_TYPE_OMNI) {
-					if ((omni_lights.data[index].mask & p_layer_mask) != 0) {
-						light += get_omni_light(omni_lights.data[index], p_position, disk_rotation);
+					if (affects_splats(omni_lights.data[index].mask, omni_lights.data[index].bake_mode, p_settings)) {
+						light += get_omni_light(omni_lights.data[index], p_position, p_normal, p_surface_shading, disk_rotation);
 					}
 				} else if (type == LIGHT_TYPE_SPOT) {
-					if ((spot_lights.data[index].mask & p_layer_mask) != 0) {
-						light += get_spot_light(spot_lights.data[index], p_position, disk_rotation);
+					if (affects_splats(spot_lights.data[index].mask, spot_lights.data[index].bake_mode, p_settings)) {
+						light += get_spot_light(spot_lights.data[index], p_position, p_normal, p_surface_shading, disk_rotation);
 					}
-				} else if ((area_lights.data[index].mask & p_layer_mask) != 0) {
-					light += get_area_light(area_lights.data[index], p_position, disk_rotation);
+				} else if (affects_splats(area_lights.data[index].mask, area_lights.data[index].bake_mode, p_settings)) {
+					light += get_area_light(area_lights.data[index], p_position, p_normal, p_surface_shading, disk_rotation);
 				}
 			}
 		}
@@ -363,11 +391,137 @@ vec3 get_view_position(float p_distance) {
 	return orthogonal ? vec3(position.xy, -p_distance) : normalize(position.xyz) * p_distance;
 }
 
-#endif // USE_LIGHTING
+// Splats don't have normals, and their shortest axis isn't a good replacement. Instead, this fits a plane to the
+// surface around the pixel, which evens out bumps between splats.
+#define NORMAL_SAMPLES 24
+#define NORMAL_CANDIDATES 5
+#define NORMAL_ITERATIONS 2
+#define NORMAL_RADIUS 0.02 // Relative to the height of the viewport.
+// Samples have less weight when they are off the plane by more than if it was tilted this much, in radians.
+#define NORMAL_TOLERANCE 0.3
 
-vec3 srgb_to_linear(vec3 p_color) {
-	return mix(pow((p_color + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), p_color * (1.0 / 12.92), lessThan(p_color, vec3(0.04045)));
+// Returns the depth in a form that changes linearly over a plane on the screen, which in perspective is the
+// inverse. It's relative to `p_reference`. Returns 0 if there are no splats.
+float get_planar_depth(ivec2 p_pixel, float p_reference, bool p_orthogonal) {
+	if (any(lessThan(p_pixel, ivec2(0))) || any(greaterThanEqual(p_pixel, ivec2(view.data.half_size * 2.0)))) {
+		return 0.0;
+	}
+	float surface_distance = uintBitsToFloat(texelFetch(source_surface, p_pixel, 0).r);
+	if (surface_distance < 1e-6) {
+		return 0.0;
+	}
+	if (p_orthogonal) {
+		return surface_distance / p_reference;
+	}
+	vec2 ndc = (vec2(p_pixel) + 0.5) / view.data.half_size - 1.0;
+	vec2 ray = (ndc + view.data.projection[2].xy) / vec2(view.data.projection[0][0], view.data.projection[1][1]);
+	return p_reference * length(vec3(ray, 1.0)) / surface_distance;
 }
+
+// Change of the planar depth per pixel, towards a neighbor along each axis.
+vec2 get_depth_slope(ivec2 p_pixel, ivec2 p_step, float p_center, float p_reference, bool p_orthogonal) {
+	vec2 depth = vec2(get_planar_depth(p_pixel + ivec2(p_step.x, 0), p_reference, p_orthogonal), get_planar_depth(p_pixel + ivec2(0, p_step.y), p_reference, p_orthogonal));
+	return mix((depth - p_center) / vec2(p_step), vec2(0.0), lessThanEqual(depth, vec2(0.0)));
+}
+
+// How much a sample belongs to a plane. The error is relative to the distance on the screen, so it's an angle.
+float get_plane_weight(vec3 p_sample, vec3 p_origin, vec2 p_slope, float p_tolerance) {
+	vec2 offset = p_sample.xy - p_origin.xy;
+	float error = (p_sample.z - p_origin.z - dot(offset, p_slope)) / (p_tolerance * (length(offset) + 1.0));
+	error *= error;
+	return p_sample.z > 0.0 ? 1.0 / (1.0 + error * error) : 0.0;
+}
+
+// Returns the normal in view space, and how reliable it is.
+vec4 estimate_normal(float p_distance) {
+	bool orthogonal = view.data.projection[2][3] == 0.0;
+	ivec2 pixel = ivec2(gl_FragCoord.xy);
+	float center = get_planar_depth(pixel, p_distance, orthogonal);
+	if (center <= 0.0) {
+		return vec4(0.0);
+	}
+
+	// Converts slopes from per pixel to per unit at a depth of 1, or per unit if orthogonal.
+	vec2 slope_scale = view.data.half_size * vec2(view.data.projection[0][0], view.data.projection[1][1]);
+	if (orthogonal) {
+		slope_scale *= p_distance;
+	}
+
+	vec3 samples[NORMAL_SAMPLES];
+	float radius = max(NORMAL_RADIUS * 2.0 * view.data.half_size.y, 4.0);
+	for (int i = 0; i < NORMAL_SAMPLES; i++) {
+		// Evenly spread over a disk.
+		float angle = float(i) * 2.39996323;
+		ivec2 offset = ivec2(round(vec2(cos(angle), sin(angle)) * (sqrt((float(i) + 0.5) / float(NORMAL_SAMPLES)) * radius)));
+		samples[i] = vec3(vec2(offset), get_planar_depth(pixel + offset, p_distance, orthogonal));
+	}
+
+	// Pixels at the edge of an object have different surfaces around them, or are a blend of them. Out of planes
+	// in different directions, start with the one that fits the most samples.
+	float inv_focal_length = 1.0 / min(abs(slope_scale.x), abs(slope_scale.y));
+	int wide_step = max(int(radius * 0.35), 2);
+	vec2 slope = vec2(0.0);
+	float best_score = -1.0;
+	for (int i = 0; i < NORMAL_CANDIDATES; i++) {
+		ivec2 step = i == 4 ? ivec2(2) : ivec2((i & 1) != 0 ? wide_step : -wide_step, (i & 2) != 0 ? wide_step : -wide_step);
+		vec2 candidate = get_depth_slope(pixel, step, center, p_distance, orthogonal);
+		// Bumps have a larger effect on the depth of surfaces that are seen from the side.
+		vec2 tilt = candidate * slope_scale;
+		float tolerance = NORMAL_TOLERANCE * sqrt(1.0 + dot(tilt, tilt)) * inv_focal_length;
+		float score = 0.0;
+		for (int j = 0; j < NORMAL_SAMPLES; j++) {
+			score += get_plane_weight(samples[j], vec3(0.0, 0.0, center), candidate, tolerance);
+		}
+		// Prefer the actual surfaces over a steep plane that connects the edge of an object with what is behind it.
+		score /= sqrt(1.0 + dot(tilt, tilt));
+		if (score > best_score) {
+			best_score = score;
+			slope = candidate;
+		}
+	}
+
+	vec3 origin = vec3(0.0, 0.0, center);
+	float weight_sum = 0.0;
+	for (int iteration = 0; iteration < NORMAL_ITERATIONS; iteration++) {
+		vec2 tilt = slope * slope_scale;
+		float tolerance = NORMAL_TOLERANCE * sqrt(1.0 + dot(tilt, tilt)) * inv_focal_length;
+
+		// Weighted least squares.
+		weight_sum = 1e-6;
+		vec3 sum = vec3(0.0); // Position and depth.
+		vec3 square_sum = vec3(0.0); // XX, XY and YY.
+		vec2 depth_sum = vec2(0.0);
+		for (int i = 0; i < NORMAL_SAMPLES; i++) {
+			float weight = get_plane_weight(samples[i], origin, slope, tolerance);
+			weight_sum += weight;
+			sum += samples[i] * weight;
+			square_sum += samples[i].xxy * samples[i].xyy * weight;
+			depth_sum += samples[i].xy * (samples[i].z * weight);
+		}
+
+		vec3 average = sum / weight_sum;
+		vec3 covariance = square_sum / weight_sum - average.xxy * average.xyy;
+		vec2 depth_covariance = depth_sum / weight_sum - average.xy * average.z;
+		float determinant = covariance.x * covariance.z - covariance.y * covariance.y;
+		if (determinant < 1.0) {
+			break; // All on a line, such as for thin wires.
+		}
+		slope = vec2(covariance.z * depth_covariance.x - covariance.y * depth_covariance.y, covariance.x * depth_covariance.y - covariance.y * depth_covariance.x) / determinant;
+		origin = average;
+	}
+
+	vec2 gradient = slope * slope_scale;
+	vec3 normal;
+	if (orthogonal) {
+		normal = vec3(gradient, 1.0);
+	} else {
+		vec2 ray = (gl_FragCoord.xy / view.data.half_size - 1.0 + view.data.projection[2].xy) / vec2(view.data.projection[0][0], view.data.projection[1][1]);
+		normal = vec3(-gradient, origin.z + dot(-origin.xy, slope) - dot(gradient, ray));
+	}
+	return vec4(normalize(normal), smoothstep(0.1, 0.3, weight_sum / float(NORMAL_SAMPLES)));
+}
+
+#endif // USE_LIGHTING
 
 void main() {
 	vec4 color = texelFetch(source_color, ivec2(gl_FragCoord.xy), 0);
@@ -380,12 +534,18 @@ void main() {
 #ifdef USE_LIGHTING
 	uint surface = texelFetch(source_surface, ivec2(gl_FragCoord.xy), 0).r;
 	LightingSettings settings = lighting.data[surface & LIGHTING_INDEX_MASK];
-	vec3 light = vec3(settings.captured_light_energy);
 	if (settings.scene_light_energy > 0.0) {
-		light += settings.scene_light_energy * get_scene_light(get_view_position(uintBitsToFloat(surface)), settings.layer_mask);
+#ifdef USE_UNLIT_COLOR
+		vec3 unlit_color = srgb_to_linear(texelFetch(source_unlit_color, ivec2(gl_FragCoord.xy), 0).rgb / color.a);
+#else
+		vec3 unlit_color = color.rgb;
+#endif
+		float surface_distance = uintBitsToFloat(surface);
+		vec4 normal = settings.surface_shading > 0.0 ? estimate_normal(surface_distance) : vec4(0.0);
+		vec3 light = settings.scene_light_energy * get_scene_light(get_view_position(surface_distance), normal.xyz, settings.surface_shading * normal.w, settings);
+		// Negative lights can't remove more than what is there.
+		color.rgb = max(color.rgb + unlit_color * light, vec3(0.0));
 	}
-	// Negative lights can't remove more than what is there.
-	color.rgb *= max(light, vec3(0.0));
 #endif
 
 	frag_color = vec4(color.rgb * color.a, color.a);

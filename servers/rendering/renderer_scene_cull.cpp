@@ -803,7 +803,8 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				InstanceGaussianSplatData *gaussian_splat = memnew(InstanceGaussianSplatData);
 				gaussian_splat->instance = RSG::gaussian_splat_storage->gaussian_splat_instance_create(p_base);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_layer_mask(gaussian_splat->instance, instance->layer_mask);
-				RSG::gaussian_splat_storage->gaussian_splat_instance_set_light_energy(gaussian_splat->instance, instance->captured_light_energy, instance->scene_light_energy);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light);
 				instance->base_data = gaussian_splat;
 			} break;
 			case RSE::INSTANCE_VISIBLITY_NOTIFIER: {
@@ -1567,16 +1568,29 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 	}
 }
 
-void RendererSceneCull::instance_set_gaussian_splat_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy) {
+void RendererSceneCull::instance_set_gaussian_splat_lighting(RID p_instance, const Color &p_captured_light_color, float p_captured_light_energy, float p_scene_light_energy, float p_surface_shading) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	instance->captured_light_energy = p_captured_light_energy;
+	instance->captured_light = p_captured_light_color.srgb_to_linear() * p_captured_light_energy;
 	instance->scene_light_energy = p_scene_light_energy;
+	instance->splat_surface_shading = p_surface_shading;
 
 	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
 		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
-		RSG::gaussian_splat_storage->gaussian_splat_instance_set_light_energy(gaussian_splat->instance, p_captured_light_energy, p_scene_light_energy);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading);
+	}
+}
+
+void RendererSceneCull::instance_set_gaussian_splat_baked_light(RID p_instance, const Vector<uint8_t> &p_baked_light) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	instance->splat_baked_light = p_baked_light;
+
+	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
+		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light);
 	}
 }
 
