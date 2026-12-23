@@ -13,7 +13,7 @@
 			If [code]true[/code], rotates the splats by 180 degrees around the X axis. Most captures have their Y axis pointing down, and appear upside down otherwise.
 		</member>
 		<member name="max_sh_degree" type="int" setter="" getter="" default="3">
-			The maximum degree of the spherical harmonics used for view-dependent colors. Lower values use less memory, but make reflective surfaces look flatter. With [code]0[/code], colors don't depend on the view. Per splat, colors take 96 bytes at degree 3, 56 bytes at degree 2, 24 bytes at degree 1 and 8 bytes at degree 0.
+			The maximum degree of the spherical harmonics used for view-dependent colors. Lower values use less memory, but make reflective surfaces look flatter. With [code]0[/code], colors don't depend on the view. Each splat takes 56 bytes at degree 3, 44 bytes at degree 2, 40 bytes at degree 1 and 32 bytes at degree 0.
 		</member>
 	</members>
 </class>

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
 #include "core/templates/paged_array.h"
 #include "core/templates/rid.h"
@@ -42,22 +43,64 @@
 // hand out null RIDs and ignore everything else. Only the RD backend overrides it.
 class RendererGaussianSplatStorage {
 public:
+	static constexpr int MAX_SH_DEGREE = 3;
+
+	// Scales are stored as base 2 logarithms, between these.
+	static constexpr float MIN_LOG_SCALE = -32.0f;
+	static constexpr float MAX_LOG_SCALE = 32.0f;
+
+	// Spherical harmonics coefficients are stored in 4 bits, relative to the largest one of their splat.
+	static constexpr int SH_QUANTIZED_MAX = 7;
+
 	// Memory layout of one splat, shared by the resource that packs it and the shader that reads it.
 	struct PackedSplat {
 		float position[3];
-		float opacity;
-		float rotation[4]; // Quaternion, XYZW.
-		float scale[3]; // Standard deviation along each local axis.
-		float pad;
+		uint32_t rotation; // See pack_rotation().
+		uint16_t scale[3]; // Standard deviation along each local axis, see pack_scale().
+		uint16_t opacity; // Normalized.
+		uint16_t color[3]; // Constant term of the spherical harmonics, as half floats.
+		uint16_t sh_scale; // Largest magnitude of the other coefficients, as half float.
 	};
-	static_assert(sizeof(PackedSplat) == 48);
+	static_assert(sizeof(PackedSplat) == 32);
 
-	static constexpr int MAX_SH_DEGREE = 3;
-
-	// Spherical harmonics are half floats, RGB interleaved, starting at the constant term. Each splat
-	// is padded to a whole number of 32-bit words.
+	// The other coefficients are in a separate buffer, as their number depends on the degree. They are RGB
+	// interleaved, and use 4 bits each from the lowest to the highest bits of 32-bit words. Each splat is
+	// padded to a whole number of words.
 	static constexpr uint32_t get_sh_stride(int p_sh_degree) {
-		return ((p_sh_degree + 1) * (p_sh_degree + 1) * 3 + 1) / 2 * sizeof(uint32_t);
+		return (((p_sh_degree + 1) * (p_sh_degree + 1) - 1) * 3 + 7) / 8 * sizeof(uint32_t);
+	}
+
+	// Leaves out the largest component, which follows from the others in a normalized quaternion. The
+	// remaining ones can't be larger than sqrt(0.5), and use 10 bits each.
+	static uint32_t pack_rotation(const Quaternion &p_rotation) {
+		int largest = 0;
+		for (int i = 1; i < 4; i++) {
+			if (Math::abs(p_rotation[i]) > Math::abs(p_rotation[largest])) {
+				largest = i;
+			}
+		}
+		const float sign = p_rotation[largest] < 0.0 ? -1.0f : 1.0f;
+
+		uint32_t packed = uint32_t(largest) << 30;
+		int shift = 0;
+		for (int i = 0; i < 4; i++) {
+			if (i != largest) {
+				const float normalized = float(p_rotation[i]) * sign * float(Math::SQRT12) + 0.5f;
+				packed |= uint32_t(CLAMP(Math::round(normalized * 1023.0f), 0.0f, 1023.0f)) << shift;
+				shift += 10;
+			}
+		}
+		return packed;
+	}
+
+	static uint16_t pack_scale(float p_scale) {
+		const float normalized = (Math::log2(MAX(p_scale, 1e-30f)) - MIN_LOG_SCALE) / (MAX_LOG_SCALE - MIN_LOG_SCALE);
+		return uint16_t(CLAMP(Math::round(normalized * 65535.0f), 0.0f, 65535.0f));
+	}
+
+	static uint32_t pack_sh_coefficient(float p_coefficient, float p_sh_scale) {
+		const float normalized = p_sh_scale > 0.0f ? p_coefficient / p_sh_scale : 0.0f;
+		return uint32_t(CLAMP(int(Math::round(normalized * SH_QUANTIZED_MAX)), -SH_QUANTIZED_MAX, SH_QUANTIZED_MAX) + SH_QUANTIZED_MAX);
 	}
 
 	virtual RID gaussian_splat_allocate() { return RID(); }

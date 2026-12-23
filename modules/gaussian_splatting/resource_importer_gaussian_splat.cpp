@@ -57,6 +57,10 @@ String ResourceImporterGaussianSplat::get_resource_type() const {
 	return GaussianSplatData::get_class_static();
 }
 
+int ResourceImporterGaussianSplat::get_format_version() const {
+	return 1; // Increase when changing the layout described in `RendererGaussianSplatStorage`.
+}
+
 void ResourceImporterGaussianSplat::get_import_options(const String &p_path, List<ImportOption> *r_options, int p_preset) const {
 	r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "flip_y_z"), true));
 	r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "max_sh_degree", PROPERTY_HINT_RANGE, "0,3,1"), 3));

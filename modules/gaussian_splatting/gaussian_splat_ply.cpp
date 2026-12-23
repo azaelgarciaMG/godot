@@ -187,10 +187,7 @@ Error GaussianSplatPLY::load(const Ref<FileAccess> &p_file, const Options &p_opt
 	const int sh_degree = CLAMP(p_options.max_sh_degree, 0, source_degree);
 	const int coefficient_count = (sh_degree + 1) * (sh_degree + 1);
 
-	LocalVector<Property> sh_properties; // RGB interleaved.
-	for (int channel = 0; channel < 3; channel++) {
-		sh_properties.push_back(properties["f_dc_" + itos(channel)]);
-	}
+	LocalVector<Property> sh_properties; // RGB interleaved, without the constant term.
 	for (int i = 0; i < coefficient_count - 1; i++) {
 		for (int channel = 0; channel < 3; channel++) {
 			sh_properties.push_back(properties["f_rest_" + itos(channel * source_channel_size + i)]);
@@ -208,6 +205,9 @@ Error GaussianSplatPLY::load(const Ref<FileAccess> &p_file, const Options &p_opt
 	ERR_FAIL_COND_V(sh.resize_initialized(vertex_count * sh_stride) != OK, ERR_OUT_OF_MEMORY);
 	uint8_t *splats_write = splats.ptrw();
 	uint8_t *sh_write = sh.ptrw();
+
+	constexpr float MAX_HALF_FLOAT = 65504.0f;
+	float coefficients[((RendererGaussianSplatStorage::MAX_SH_DEGREE + 1) * (RendererGaussianSplatStorage::MAX_SH_DEGREE + 1) - 1) * 3];
 
 	constexpr int64_t CHUNK_SIZE = 4096;
 	LocalVector<uint8_t> chunk;
@@ -251,24 +251,35 @@ Error GaussianSplatPLY::load(const Ref<FileAccess> &p_file, const Options &p_opt
 			splat.position[0] = position.x;
 			splat.position[1] = position.y;
 			splat.position[2] = position.z;
-			splat.opacity = opacity;
-			splat.rotation[0] = rotation.x;
-			splat.rotation[1] = rotation.y;
-			splat.rotation[2] = rotation.z;
-			splat.rotation[3] = rotation.w;
-			splat.scale[0] = scale.x;
-			splat.scale[1] = scale.y;
-			splat.scale[2] = scale.z;
+			splat.rotation = RendererGaussianSplatStorage::pack_rotation(rotation);
+			for (int j = 0; j < 3; j++) {
+				splat.scale[j] = RendererGaussianSplatStorage::pack_scale(scale[j]);
+				splat.color[j] = Math::make_half_float(CLAMP(values[11 + j], -MAX_HALF_FLOAT, MAX_HALF_FLOAT));
+			}
+			splat.opacity = uint16_t(Math::round(opacity * 65535.0f));
+
+			float sh_scale = 0.0f;
+			for (uint32_t j = 0; j < sh_properties.size(); j++) {
+				float coefficient = read_property(vertex, sh_properties[j]);
+				if (!Math::is_finite(coefficient)) {
+					coefficient = 0.0f;
+				}
+				if (p_options.flip_y_z) {
+					coefficient *= flip_signs[j / 3 + 1];
+				}
+				coefficients[j] = CLAMP(coefficient, -MAX_HALF_FLOAT, MAX_HALF_FLOAT);
+				sh_scale = MAX(sh_scale, Math::abs(coefficients[j]));
+			}
+			splat.sh_scale = Math::make_half_float(sh_scale);
 			memcpy(splats_write + uint64_t(splat_count) * sizeof(PackedSplat), &splat, sizeof(PackedSplat));
 
 			uint8_t *sh_target = sh_write + uint64_t(splat_count) * sh_stride;
-			for (uint32_t j = 0; j < sh_properties.size(); j++) {
-				float coefficient = read_property(vertex, sh_properties[j]);
-				if (p_options.flip_y_z) {
-					coefficient *= flip_signs[j / 3];
+			for (uint32_t word_start = 0; word_start < sh_properties.size(); word_start += 8) {
+				uint32_t word = 0;
+				for (uint32_t j = word_start; j < MIN(word_start + 8, sh_properties.size()); j++) {
+					word |= RendererGaussianSplatStorage::pack_sh_coefficient(coefficients[j], sh_scale) << ((j - word_start) * 4);
 				}
-				const uint16_t half = Math::make_half_float(coefficient);
-				memcpy(sh_target + j * sizeof(uint16_t), &half, sizeof(uint16_t));
+				memcpy(sh_target + word_start / 2, &word, sizeof(uint32_t));
 			}
 
 			// Splats are cut off at 3 standard deviations.

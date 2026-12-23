@@ -86,10 +86,36 @@ static PackedSplat get_splat(const Ref<GaussianSplatData> &p_data, int p_index) 
 	return splat;
 }
 
+static Quaternion get_rotation(const PackedSplat &p_splat) {
+	const uint32_t largest = p_splat.rotation >> 30;
+	Quaternion rotation;
+	real_t remaining = 1.0;
+	int shift = 0;
+	for (uint32_t i = 0; i < 4; i++) {
+		if (i != largest) {
+			rotation[i] = (((p_splat.rotation >> shift) & 1023) / 1023.0 * 2.0 - 1.0) * Math::SQRT12;
+			remaining -= rotation[i] * rotation[i];
+			shift += 10;
+		}
+	}
+	rotation[largest] = Math::sqrt(remaining);
+	return rotation;
+}
+
+static Vector3 get_scale(const PackedSplat &p_splat) {
+	Vector3 scale;
+	for (int i = 0; i < 3; i++) {
+		scale[i] = Math::pow(2.0, p_splat.scale[i] / 65535.0 * 64.0 - 32.0);
+	}
+	return scale;
+}
+
+// The constant term isn't included, so coefficients start at 1.
 static float get_sh(const Ref<GaussianSplatData> &p_data, int p_coefficient, int p_channel) {
-	uint16_t half;
-	memcpy(&half, p_data->get_packed_sh().ptr() + (p_coefficient * 3 + p_channel) * sizeof(uint16_t), sizeof(uint16_t));
-	return Math::half_to_float(half);
+	const int index = (p_coefficient - 1) * 3 + p_channel;
+	uint32_t word;
+	memcpy(&word, p_data->get_packed_sh().ptr() + index / 8 * sizeof(uint32_t), sizeof(uint32_t));
+	return (int((word >> (index % 8 * 4)) & 15) - 7) / 7.0f * Math::half_to_float(get_splat(p_data, 0).sh_scale);
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Load PLY without changing the orientation") {
@@ -104,16 +130,20 @@ TEST_CASE("[SceneTree][GaussianSplatting] Load PLY without changing the orientat
 
 	const PackedSplat splat = get_splat(data, 0);
 	CHECK(Vector3(splat.position[0], splat.position[1], splat.position[2]).is_equal_approx(Vector3(1, 2, 3)));
-	CHECK(splat.opacity == doctest::Approx(0.5));
-	CHECK(Vector3(splat.scale[0], splat.scale[1], splat.scale[2]).is_equal_approx(Vector3(1, 2, 4)));
-	const Quaternion rotation(splat.rotation[0], splat.rotation[1], splat.rotation[2], splat.rotation[3]);
-	CHECK(rotation.is_equal_approx(Quaternion(Vector3(0, 0, 1), Math::PI / 2)));
+	CHECK(splat.opacity / 65535.0 == doctest::Approx(0.5).epsilon(0.0001));
+	CHECK(get_scale(splat).distance_to(Vector3(1, 2, 4)) < 0.005);
+	const Quaternion rotation = get_rotation(splat);
+	CHECK(rotation.angle_to(Quaternion(Vector3(0, 0, 1), Math::PI / 2)) < 0.005);
 
 	// Channels are interleaved, while the file has all of red first.
-	CHECK(get_sh(data, 0, 1) == doctest::Approx(0.5));
-	CHECK(get_sh(data, 1, 0) == doctest::Approx(0));
-	CHECK(get_sh(data, 1, 1) == doctest::Approx(15));
-	CHECK(get_sh(data, 1, 2) == doctest::Approx(30));
+	CHECK(Math::half_to_float(splat.color[1]) == doctest::Approx(0.5));
+	CHECK(Math::half_to_float(splat.sh_scale) == doctest::Approx(44));
+	// Rounding is off by at most half a step.
+	const float tolerance = 44.0 / 14.0 + 0.01;
+	CHECK(Math::abs(get_sh(data, 1, 0) - 0) < tolerance);
+	CHECK(Math::abs(get_sh(data, 1, 1) - 15) < tolerance);
+	CHECK(Math::abs(get_sh(data, 1, 2) - 30) < tolerance);
+	CHECK(Math::abs(get_sh(data, 8, 0) - 7) < tolerance);
 	CHECK(get_sh(data, 15, 2) == doctest::Approx(44));
 
 	CHECK(data->get_aabb().is_equal_approx(AABB(Vector3(-22, -12, -12), Vector3(35, 26, 27))));
@@ -127,14 +157,15 @@ TEST_CASE("[SceneTree][GaussianSplatting] Flip PLY orientation") {
 	const PackedSplat splat = get_splat(data, 0);
 	CHECK(Vector3(splat.position[0], splat.position[1], splat.position[2]).is_equal_approx(Vector3(1, -2, -3)));
 
-	const Quaternion rotation(splat.rotation[0], splat.rotation[1], splat.rotation[2], splat.rotation[3]);
+	const Quaternion rotation = get_rotation(splat);
 	const Basis expected = Basis(Vector3(1, 0, 0), Math::PI) * Basis(Vector3(0, 0, 1), Math::PI / 2);
-	CHECK(Basis(rotation).is_equal_approx(expected));
+	CHECK(rotation.angle_to(expected.get_rotation_quaternion()) < 0.005);
 
 	// The basis functions of degree 1 are Y, Z and X.
-	CHECK(get_sh(data, 1, 1) == doctest::Approx(-15));
-	CHECK(get_sh(data, 2, 1) == doctest::Approx(-16));
-	CHECK(get_sh(data, 3, 1) == doctest::Approx(17));
+	const float tolerance = 44.0 / 14.0 + 0.01;
+	CHECK(Math::abs(get_sh(data, 1, 1) + 15) < tolerance);
+	CHECK(Math::abs(get_sh(data, 2, 1) + 16) < tolerance);
+	CHECK(Math::abs(get_sh(data, 3, 1) - 17) < tolerance);
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Limit spherical harmonics degree") {
@@ -145,14 +176,14 @@ TEST_CASE("[SceneTree][GaussianSplatting] Limit spherical harmonics degree") {
 	options.max_sh_degree = 1;
 	REQUIRE(GaussianSplatPLY::load(create_ply("splats_limited.ply", { Vector3() }, 45), options, data) == OK);
 	CHECK(data->get_sh_degree() == 1);
-	CHECK(data->get_packed_sh().size() == 24);
+	CHECK(data->get_packed_sh().size() == 8);
 	CHECK(get_sh(data, 3, 2) == doctest::Approx(32));
 
 	// The file has less detail than requested.
 	options.max_sh_degree = 3;
 	REQUIRE(GaussianSplatPLY::load(create_ply("splats_degree_0.ply", { Vector3() }, 0), options, data) == OK);
 	CHECK(data->get_sh_degree() == 0);
-	CHECK(data->get_packed_sh().size() == 8);
+	CHECK(data->get_packed_sh().is_empty());
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Reject invalid PLY files") {

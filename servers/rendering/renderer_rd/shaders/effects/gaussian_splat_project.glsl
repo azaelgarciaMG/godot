@@ -11,9 +11,12 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 // Must match RendererGaussianSplatStorage::PackedSplat.
 struct Splat {
-	vec4 position_opacity;
-	vec4 rotation; // Quaternion, XYZW.
-	vec4 scale;
+	vec3 position;
+	uint rotation;
+	uint scale_xy;
+	uint scale_z_opacity;
+	uint color_rg;
+	uint color_b_sh_scale;
 };
 
 #include "gaussian_splat_inc.glsl"
@@ -67,24 +70,44 @@ params;
 // Low-pass filter that keeps splats from getting thinner than a pixel, in pixels squared.
 #define PIXEL_VARIANCE 0.3
 
+// Must match RendererGaussianSplatStorage.
+#define MIN_LOG_SCALE -32.0
+#define MAX_LOG_SCALE 32.0
+#define SH_QUANTIZED_MAX 7.0
+
+vec4 unpack_rotation(uint p_rotation) {
+	vec3 components = vec3((uvec3(p_rotation) >> uvec3(0, 10, 20)) & 1023u) * (sqrt(2.0) / 1023.0) - sqrt(0.5);
+	float largest = sqrt(max(1.0 - dot(components, components), 0.0));
+	switch (p_rotation >> 30) {
+		case 0:
+			return vec4(largest, components);
+		case 1:
+			return vec4(components.x, largest, components.yz);
+		case 2:
+			return vec4(components.xy, largest, components.z);
+		default:
+			return vec4(components, largest);
+	}
+}
+
+// Normalized to the scale of the splat. The constant term isn't included, so coefficients start at 1.
 vec3 get_sh(uint p_splat, uint p_coefficient) {
 	uint base = p_splat * params.sh_stride;
-	uint first = p_coefficient * 3;
+	uint first = (p_coefficient - 1) * 3;
 	vec3 value;
 	for (uint i = 0; i < 3; i++) {
 		uint index = first + i;
-		vec2 pair = unpackHalf2x16(spherical_harmonics.data[base + (index >> 1)]);
-		value[i] = (index & 1u) == 0u ? pair.x : pair.y;
+		value[i] = float((spherical_harmonics.data[base + (index >> 3)] >> ((index & 7u) * 4)) & 15u);
 	}
-	return value;
+	return value / SH_QUANTIZED_MAX - 1.0;
 }
 
-vec3 evaluate_color(uint p_splat, vec3 p_direction) {
+vec3 evaluate_color(uint p_splat, vec3 p_constant, float p_sh_scale, vec3 p_direction) {
 	float x = p_direction.x;
 	float y = p_direction.y;
 	float z = p_direction.z;
 
-	vec3 color = vec3(0.5) + 0.28209479177387814 * get_sh(p_splat, 0);
+	vec3 color = vec3(0.0);
 
 	if (params.sh_degree >= 1) {
 		color += 0.4886025119029199 * (-y * get_sh(p_splat, 1) + z * get_sh(p_splat, 2) - x * get_sh(p_splat, 3));
@@ -110,7 +133,7 @@ vec3 evaluate_color(uint p_splat, vec3 p_direction) {
 		color -= 0.5900435899266435 * x * (xx - 3.0 * yy) * get_sh(p_splat, 15);
 	}
 
-	return max(color, vec3(0.0));
+	return max(vec3(0.5) + 0.28209479177387814 * p_constant + color * p_sh_scale, vec3(0.0));
 }
 
 mat3 quaternion_to_matrix(vec4 q) {
@@ -135,12 +158,13 @@ void main() {
 	}
 
 	Splat splat = splats.data[index];
-	float opacity = splat.position_opacity.w;
+	vec2 scale_z_opacity = unpackUnorm2x16(splat.scale_z_opacity);
+	float opacity = scale_z_opacity.y;
 	if (opacity <= MIN_ALPHA) {
 		return;
 	}
 
-	vec4 position = vec4(splat.position_opacity.xyz, 1.0);
+	vec4 position = vec4(splat.position, 1.0);
 	vec3 view_position = vec3(dot(params.model_view[0], position), dot(params.model_view[1], position), dot(params.model_view[2], position));
 	vec4 clip = view.data.projection * vec4(view_position, 1.0);
 
@@ -151,10 +175,11 @@ void main() {
 	vec3 ndc = clip.xyz / clip.w;
 
 	// Factor of the view-space covariance, which is `transform * transpose(transform)`.
-	mat3 transform = transpose(mat3(params.model_view[0].xyz, params.model_view[1].xyz, params.model_view[2].xyz)) * quaternion_to_matrix(splat.rotation);
-	transform[0] *= splat.scale.x;
-	transform[1] *= splat.scale.y;
-	transform[2] *= splat.scale.z;
+	mat3 transform = transpose(mat3(params.model_view[0].xyz, params.model_view[1].xyz, params.model_view[2].xyz)) * quaternion_to_matrix(unpack_rotation(splat.rotation));
+	vec3 scale = exp2(mix(vec3(MIN_LOG_SCALE), vec3(MAX_LOG_SCALE), vec3(unpackUnorm2x16(splat.scale_xy), scale_z_opacity.x)));
+	transform[0] *= scale.x;
+	transform[1] *= scale.y;
+	transform[2] *= scale.z;
 
 	// Splats disappear once their center is behind the near plane, so fade them out when getting close.
 	float deviation = length(vec3(transform[0].z, transform[1].z, transform[2].z));
@@ -201,7 +226,9 @@ void main() {
 		return;
 	}
 
-	vec3 color = evaluate_color(index, normalize(position.xyz - params.camera_position));
+	vec2 color_b_sh_scale = unpackHalf2x16(splat.color_b_sh_scale);
+	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
+	vec3 color = evaluate_color(index, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
 	projected.color_rg = packHalf2x16(color.rg);
 	projected.color_ba = packHalf2x16(vec2(color.b, opacity));
 

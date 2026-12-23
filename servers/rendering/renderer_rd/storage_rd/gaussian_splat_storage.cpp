@@ -81,7 +81,8 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 
 	if (p_count > 0) {
 		gaussian_splat->splat_buffer = RD::get_singleton()->storage_buffer_create(splats_size, p_splats);
-		gaussian_splat->sh_buffer = RD::get_singleton()->storage_buffer_create(sh_size, p_sh);
+		// Without view-dependent colors there is no data, but the shader still needs a buffer.
+		gaussian_splat->sh_buffer = RD::get_singleton()->storage_buffer_create(MAX(sh_size, uint64_t(sizeof(uint32_t))), p_sh);
 		if (gaussian_splat->splat_buffer.is_null() || gaussian_splat->sh_buffer.is_null()) {
 			_clear_data(gaussian_splat);
 			ERR_FAIL_MSG("Unable to allocate video memory for Gaussian splats.");
