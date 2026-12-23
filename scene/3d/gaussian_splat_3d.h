@@ -37,8 +37,11 @@ class GaussianSplat3D : public VisualInstance3D {
 	GDCLASS(GaussianSplat3D, VisualInstance3D);
 
 	Ref<GaussianSplatData> splats;
+	float captured_light_energy = 1.0;
+	float scene_light_energy = 1.0;
 
 	void _splats_changed();
+	void _update_light_energy();
 
 protected:
 	static void _bind_methods();
@@ -46,6 +49,12 @@ protected:
 public:
 	void set_splats(const Ref<GaussianSplatData> &p_splats);
 	Ref<GaussianSplatData> get_splats() const;
+
+	void set_captured_light_energy(float p_energy);
+	float get_captured_light_energy() const;
+
+	void set_scene_light_energy(float p_energy);
+	float get_scene_light_energy() const;
 
 	virtual AABB get_aabb() const override;
 	virtual PackedStringArray get_configuration_warnings() const override;

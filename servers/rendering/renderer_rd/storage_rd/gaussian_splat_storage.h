@@ -50,6 +50,9 @@ public:
 	struct Instance {
 		RID gaussian_splat;
 		Transform3D transform;
+		uint32_t layer_mask = 1;
+		float captured_light_energy = 1.0f;
+		float scene_light_energy = 1.0f;
 	};
 
 private:
@@ -75,6 +78,8 @@ public:
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) override;
 	virtual void gaussian_splat_instance_free(RID p_instance) override;
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) override;
+	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) override;
+	virtual void gaussian_splat_instance_set_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy) override;
 
 	virtual void set_visible_instances(const PagedArray<RID> *p_instances) override { visible_instances = p_instances; }
 	const PagedArray<RID> *get_visible_instances() const { return visible_instances; }

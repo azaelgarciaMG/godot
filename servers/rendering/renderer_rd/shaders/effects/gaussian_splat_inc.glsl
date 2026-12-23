@@ -32,7 +32,7 @@ struct ProjectedSplat {
 	vec2 center; // In pixels.
 	vec2 major_axis; // Direction of the longest axis, divided by its standard deviation in pixels.
 	float axis_ratio; // Longest over shortest axis.
-	float distance; // See get_view_distance().
+	float distance; // See get_view_distance(). The lowest bits are the lighting index.
 	uint color_rg; // Half floats, sRGB-encoded.
 	uint color_ba;
 };
@@ -44,6 +44,18 @@ float get_view_distance(vec3 p_view_position, mat4 p_projection) {
 	bool orthogonal = p_projection[2][3] == 0.0;
 	return orthogonal ? -p_view_position.z : length(p_view_position);
 }
+
+// Clouds with the same lighting settings share an index. It replaces the lowest bits of the distance,
+// which leaves a relative precision of 1/65536.
+#define LIGHTING_INDEX_MASK 0xFFu
+#define MAX_LIGHTING_SETTINGS 256
+
+float pack_lighting_index(float p_distance, uint p_index) {
+	return uintBitsToFloat((floatBitsToUint(p_distance) & ~LIGHTING_INDEX_MASK) | p_index);
+}
+
+// Slopes are stored relative to the distance, and scaled to make good use of half floats.
+#define SLOPE_SCALE 256.0
 
 struct SplatShape {
 	vec2 direction; // Of the longest axis.

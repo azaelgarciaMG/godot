@@ -36,10 +36,10 @@
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_project.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_sort.glsl.gen.h"
-#include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
-#include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 
 #define RB_SCOPE_GAUSSIAN_SPLATS SNAME("gaussian_splats")
+#define RB_TEX_GAUSSIAN_SPLAT_SURFACE SNAME("surface")
 
 namespace RendererRD {
 
@@ -51,7 +51,10 @@ namespace RendererRD {
 // - Visible splats are sorted by depth.
 // - They are listed in each of the screen bins they overlap, in order.
 // - Each tile goes through the list of its bin until all of its pixels are opaque.
-// - The result is blended over the scene.
+// - The result is lit by the scene if needed, and blended over it.
+//
+// Lighting works on the average distance of the splats covering each pixel, and is skipped entirely when
+// it wouldn't change anything.
 class GaussianSplats {
 	// Projection dispatches one thread per splat in groups of 256, up to the guaranteed limit of
 	// 65535 groups.
@@ -62,6 +65,7 @@ class GaussianSplats {
 	static constexpr uint32_t CHUNK_SIZE = 128;
 	static constexpr uint32_t MAX_BINS = 512;
 	static constexpr uint32_t MAX_CHUNKS = 65535;
+	static constexpr uint32_t MAX_LIGHTING_SETTINGS = 256;
 	// These must match gaussian_splat_bin.glsl and gaussian_splat_sort.glsl.
 	static constexpr uint32_t SCAN_BLOCK_SIZE = 1024;
 	static constexpr uint32_t SCAN_LEVELS = 3;
@@ -98,6 +102,13 @@ class GaussianSplats {
 		BIN_MODE_MAX,
 	};
 
+	// Variants of the shaders that take part in lighting.
+	enum LightingMode {
+		LIGHTING_MODE_DISABLED,
+		LIGHTING_MODE_ENABLED,
+		LIGHTING_MODE_MAX,
+	};
+
 	// Counters written by the GPU.
 	struct State {
 		uint32_t visible_count;
@@ -114,13 +125,21 @@ class GaussianSplats {
 		float pad;
 	};
 
+	struct LightingSettings {
+		float captured_light_energy;
+		float scene_light_energy;
+		uint32_t layer_mask;
+		uint32_t pad;
+	};
+
 	struct ProjectPushConstant {
 		float model_view[12];
 		float camera_position[3];
 		uint32_t splat_count;
 		uint32_t sh_degree;
 		uint32_t sh_stride;
-		uint32_t pad[2];
+		uint32_t lighting_index;
+		uint32_t pad;
 	};
 
 	struct SortPushConstant {
@@ -145,11 +164,23 @@ class GaussianSplats {
 		uint32_t pad[2];
 	};
 
+	struct CompositePushConstant {
+		uint32_t cluster_shift;
+		uint32_t cluster_width;
+		uint32_t cluster_type_size;
+		uint32_t max_cluster_element_count_div_32;
+		uint32_t directional_light_count;
+		uint32_t soft_shadow_samples;
+		uint32_t directional_soft_shadow_samples;
+		uint32_t pad;
+	};
+
 	// Per-viewport buffers, sized for the splats visible in it.
 	class ViewBuffers : public RenderBufferCustomDataRD {
 		GDCLASS(ViewBuffers, RenderBufferCustomDataRD);
 
 		uint32_t splat_capacity = 0;
+		uint32_t slope_capacity = 0;
 		uint32_t offset_capacity = 0;
 		bool reading_entry_count = false;
 
@@ -163,6 +194,9 @@ class GaussianSplats {
 		RID sort_buffer;
 		RID offset_buffer;
 		RID entry_buffer;
+		// Only used for lighting.
+		RID lighting_uniform_buffer;
+		RID slope_buffer;
 
 		Size2i bin_grid;
 		uint32_t bin_size = 0;
@@ -170,7 +204,7 @@ class GaussianSplats {
 		uint32_t entry_capacity = 0;
 		uint32_t last_entry_count = 0;
 
-		void update(uint32_t p_splat_count, const Size2i &p_size);
+		void update(uint32_t p_splat_count, const Size2i &p_size, bool p_use_lighting);
 		// Requests the number of entries of this frame, to grow the buffer before it runs out of space.
 		void read_entry_count();
 
@@ -183,7 +217,7 @@ class GaussianSplats {
 	struct {
 		GaussianSplatProjectShaderRD shader;
 		RID shader_version;
-		RID pipeline;
+		RID pipelines[LIGHTING_MODE_MAX];
 	} project;
 
 	struct {
@@ -201,26 +235,27 @@ class GaussianSplats {
 	struct {
 		GaussianSplatRasterShaderRD shader;
 		RID shader_version;
-		RID pipeline;
+		RID pipelines[LIGHTING_MODE_MAX];
 	} raster;
 
 	struct {
 		GaussianSplatCompositeShaderRD shader;
 		RID shader_version;
-		PipelineCacheRD pipeline;
+		PipelineCacheRD pipelines[LIGHTING_MODE_MAX];
 	} composite;
 
 	static BinPushConstant _get_bin_push_constant(const Ref<ViewBuffers> &p_buffers, uint32_t p_level);
 	void _sort(const Ref<ViewBuffers> &p_buffers, uint32_t p_max_count);
 	void _bin(const Ref<ViewBuffers> &p_buffers);
-	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, const Size2i &p_size);
-	void _composite(RID p_source_color, RID p_dest_framebuffer);
+	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, const Size2i &p_size);
+	// Lights the splats if there is a surface.
+	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_dest_framebuffer);
 
 public:
 	// The resolved framebuffer is optional, and gets the same result as the destination.
-	void render(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderSceneDataRD *p_scene_data, const PagedArray<RID> &p_instances, RID p_dest_framebuffer, RID p_resolved_framebuffer);
+	void render(const RenderDataRD *p_render_data, const PagedArray<RID> &p_instances, bool p_has_lights, RID p_shadow_sampler, RID p_dest_framebuffer, RID p_resolved_framebuffer);
 
-	GaussianSplats();
+	GaussianSplats(uint32_t p_max_directional_lights);
 	~GaussianSplats();
 };
 

@@ -31,14 +31,17 @@
 #include "gaussian_splats.h"
 
 #include "core/object/callable_mp.h"
+#include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 
-void GaussianSplats::ViewBuffers::update(uint32_t p_splat_count, const Size2i &p_size) {
+void GaussianSplats::ViewBuffers::update(uint32_t p_splat_count, const Size2i &p_size, bool p_use_lighting) {
 	RD *rd = RD::get_singleton();
 
 	if (view_uniform_buffer.is_null()) {
@@ -57,6 +60,17 @@ void GaussianSplats::ViewBuffers::update(uint32_t p_splat_count, const Size2i &p
 		splat_capacity = MIN(p_splat_count + p_splat_count / 4, MAX_SPLATS);
 		projected_buffer = rd->storage_buffer_create(splat_capacity * PROJECTED_SPLAT_SIZE);
 		sort_buffer = rd->storage_buffer_create(splat_capacity * sizeof(uint32_t) * 2);
+	}
+
+	if (p_use_lighting && lighting_uniform_buffer.is_null()) {
+		lighting_uniform_buffer = rd->uniform_buffer_create(MAX_LIGHTING_SETTINGS * sizeof(LightingSettings));
+	}
+	if (p_use_lighting && slope_capacity < splat_capacity) {
+		if (slope_buffer.is_valid()) {
+			rd->free_rid(slope_buffer);
+		}
+		slope_capacity = splat_capacity;
+		slope_buffer = rd->storage_buffer_create(slope_capacity * sizeof(uint32_t));
 	}
 
 	// Bins consist of whole tiles, and are as small as the maximum number of bins allows.
@@ -117,13 +131,14 @@ void GaussianSplats::ViewBuffers::_entry_count_read(const Vector<uint8_t> &p_dat
 }
 
 void GaussianSplats::ViewBuffers::free_data() {
-	for (RID *buffer : { &view_uniform_buffer, &state_buffer, &dispatch_buffer, &projected_buffer, &sort_buffer, &offset_buffer, &entry_buffer }) {
+	for (RID *buffer : { &view_uniform_buffer, &state_buffer, &dispatch_buffer, &projected_buffer, &sort_buffer, &offset_buffer, &entry_buffer, &lighting_uniform_buffer, &slope_buffer }) {
 		if (buffer->is_valid()) {
 			RD::get_singleton()->free_rid(*buffer);
 			*buffer = RID();
 		}
 	}
 	splat_capacity = 0;
+	slope_capacity = 0;
 	offset_capacity = 0;
 	entry_capacity = 0;
 }
@@ -223,9 +238,10 @@ void GaussianSplats::_bin(const Ref<ViewBuffers> &p_buffers) {
 	rd->compute_list_end();
 }
 
-void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, const Size2i &p_size) {
+void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, const Size2i &p_size) {
 	RD *rd = RD::get_singleton();
-	RID shader = raster.shader.version_get_shader(raster.shader_version, 0);
+	const LightingMode lighting_mode = p_dest_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	RID shader = raster.shader.version_get_shader(raster.shader_version, lighting_mode);
 	ERR_FAIL_COND(shader.is_null());
 
 	RID sampler = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -237,6 +253,15 @@ void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID
 	RD::Uniform u_dest_color(RD::UNIFORM_TYPE_IMAGE, 5, p_dest_color);
 	RD::Uniform u_view(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 6, p_buffers->view_uniform_buffer);
 
+	RID uniform_set;
+	if (lighting_mode == LIGHTING_MODE_ENABLED) {
+		RD::Uniform u_slopes(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, p_buffers->slope_buffer);
+		RD::Uniform u_dest_surface(RD::UNIFORM_TYPE_IMAGE, 8, p_dest_surface);
+		uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_slopes, u_dest_surface);
+	} else {
+		uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view);
+	}
+
 	RasterPushConstant push_constant = {};
 	push_constant.bin_grid[0] = p_buffers->bin_grid.x;
 	push_constant.bin_grid[1] = p_buffers->bin_grid.y;
@@ -246,29 +271,88 @@ void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID
 	push_constant.screen_size[1] = p_size.height;
 
 	RD::ComputeListID compute_list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(compute_list, raster.pipeline);
-	rd->compute_list_bind_uniform_set(compute_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view), 0);
+	rd->compute_list_bind_compute_pipeline(compute_list, raster.pipelines[lighting_mode]);
+	rd->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
 	rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(RasterPushConstant));
 	rd->compute_list_dispatch_threads(compute_list, p_size.width, p_size.height, 1);
 	rd->compute_list_end();
 }
 
-void GaussianSplats::_composite(RID p_source_color, RID p_dest_framebuffer) {
-	RID shader = composite.shader.version_get_shader(composite.shader_version, 0);
+void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_dest_framebuffer) {
+	RD *rd = RD::get_singleton();
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	const LightingMode lighting_mode = p_source_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	RID shader = composite.shader.version_get_shader(composite.shader_version, lighting_mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RID sampler = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_source_color(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ sampler, p_source_color }));
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer);
-	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, composite.pipeline.get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dest_framebuffer)));
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_source_color), 0);
-	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
-	RD::get_singleton()->draw_list_end();
+	RID source_uniform_set;
+	RID light_uniform_set;
+	CompositePushConstant push_constant = {};
+	if (lighting_mode == LIGHTING_MODE_ENABLED) {
+		RD::Uniform u_source_surface(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, p_source_surface }));
+		RD::Uniform u_view(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, p_buffers->view_uniform_buffer);
+		RD::Uniform u_lighting(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 3, p_buffers->lighting_uniform_buffer);
+		source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting);
+
+		LightStorage *light_storage = LightStorage::get_singleton();
+		TextureStorage *texture_storage = TextureStorage::get_singleton();
+		RID shadow_atlas;
+		if (light_storage->owns_shadow_atlas(p_render_data->shadow_atlas)) {
+			shadow_atlas = light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas);
+		}
+		if (shadow_atlas.is_null()) {
+			shadow_atlas = texture_storage->texture_rd_get_default(TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
+		}
+		RID directional_shadow_atlas = light_storage->directional_shadow_get_texture();
+		if (directional_shadow_atlas.is_null()) {
+			directional_shadow_atlas = texture_storage->texture_rd_get_default(TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
+		}
+
+		RD::Uniform u_scene_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, p_render_data->scene_data->get_uniform_buffer());
+		RD::Uniform u_omni_lights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, light_storage->get_omni_light_buffer());
+		RD::Uniform u_spot_lights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, light_storage->get_spot_light_buffer());
+		RD::Uniform u_area_lights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, light_storage->get_area_light_buffer());
+		RD::Uniform u_directional_lights(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 4, light_storage->get_directional_light_buffer());
+		RD::Uniform u_cluster(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, p_render_data->cluster_buffer);
+		RD::Uniform u_shadow_atlas(RD::UNIFORM_TYPE_TEXTURE, 6, shadow_atlas);
+		RD::Uniform u_directional_shadow_atlas(RD::UNIFORM_TYPE_TEXTURE, 7, directional_shadow_atlas);
+		RD::Uniform u_area_light_atlas(RD::UNIFORM_TYPE_TEXTURE, 8, texture_storage->area_light_atlas_get_texture());
+		RD::Uniform u_shadow_sampler(RD::UNIFORM_TYPE_SAMPLER, 9, p_shadow_sampler);
+		RD::Uniform u_linear_sampler(RD::UNIFORM_TYPE_SAMPLER, 10, material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+		light_uniform_set = uniform_set_cache->get_cache(shader, 1, u_scene_data, u_omni_lights, u_spot_lights, u_area_lights, u_directional_lights, u_cluster, u_shadow_atlas, u_directional_shadow_atlas, u_area_light_atlas, u_shadow_sampler, u_linear_sampler);
+
+		const Size2i size = p_render_data->render_buffers->get_internal_size();
+		const uint32_t cluster_size = p_render_data->cluster_size;
+		push_constant.cluster_shift = Math::get_shift_from_power_of_2(cluster_size);
+		push_constant.cluster_width = Math::division_round_up(uint32_t(size.width), cluster_size);
+		push_constant.max_cluster_element_count_div_32 = p_render_data->cluster_max_elements / 32;
+		push_constant.cluster_type_size = push_constant.cluster_width * Math::division_round_up(uint32_t(size.height), cluster_size) * (push_constant.max_cluster_element_count_div_32 + 32);
+		push_constant.directional_light_count = p_render_data->directional_light_count;
+		push_constant.soft_shadow_samples = RendererSceneRenderRD::get_singleton()->soft_shadow_samples_get();
+		push_constant.directional_soft_shadow_samples = RendererSceneRenderRD::get_singleton()->directional_soft_shadow_samples_get();
+	} else {
+		source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color);
+	}
+
+	RD::DrawListID draw_list = rd->draw_list_begin(p_dest_framebuffer);
+	rd->draw_list_bind_render_pipeline(draw_list, composite.pipelines[lighting_mode].get_render_pipeline(RD::INVALID_ID, rd->framebuffer_get_format(p_dest_framebuffer)));
+	rd->draw_list_bind_uniform_set(draw_list, source_uniform_set, 0);
+	if (lighting_mode == LIGHTING_MODE_ENABLED) {
+		rd->draw_list_bind_uniform_set(draw_list, light_uniform_set, 1);
+		rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(CompositePushConstant));
+	}
+	rd->draw_list_draw(draw_list, false, 1u, 3u);
+	rd->draw_list_end();
 }
 
-void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderSceneDataRD *p_scene_data, const PagedArray<RID> &p_instances, RID p_dest_framebuffer, RID p_resolved_framebuffer) {
-	if (p_render_buffers->get_view_count() > 1) {
+void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<RID> &p_instances, bool p_has_lights, RID p_shadow_sampler, RID p_dest_framebuffer, RID p_resolved_framebuffer) {
+	Ref<RenderSceneBuffersRD> render_buffers = p_render_data->render_buffers;
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	if (render_buffers->get_view_count() > 1) {
 		WARN_PRINT_ONCE("Gaussian splats are not supported in viewports with multiple views yet.");
 		return;
 	}
@@ -281,11 +365,14 @@ void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const Re
 	struct Batch {
 		const GaussianSplatStorage::GaussianSplat *gaussian_splat = nullptr;
 		Transform3D model_view;
+		uint32_t lighting_index = 0;
 	};
 
-	const Transform3D view_transform = p_scene_data->cam_transform.affine_inverse();
+	const Transform3D view_transform = scene_data->cam_transform.affine_inverse();
 
 	LocalVector<Batch> batches;
+	LocalVector<LightingSettings> lighting_settings;
+	bool use_lighting = false;
 	uint32_t total_count = 0;
 	for (uint64_t i = 0; i < p_instances.size(); i++) {
 		const GaussianSplatStorage::Instance *instance = storage->get_instance(p_instances[i]);
@@ -307,6 +394,21 @@ void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const Re
 			continue;
 		}
 
+		LightingSettings settings = {};
+		settings.captured_light_energy = instance->captured_light_energy;
+		settings.scene_light_energy = p_has_lights ? instance->scene_light_energy : 0.0f;
+		settings.layer_mask = instance->layer_mask;
+		use_lighting = use_lighting || settings.captured_light_energy != 1.0f || settings.scene_light_energy > 0.0f;
+		while (batch.lighting_index < lighting_settings.size() && memcmp(&lighting_settings[batch.lighting_index], &settings, sizeof(LightingSettings)) != 0) {
+			batch.lighting_index++;
+		}
+		if (batch.lighting_index == MAX_LIGHTING_SETTINGS) {
+			WARN_PRINT_ONCE(vformat("Too many different lighting settings for Gaussian splats in view, only %d can be used at once. Some will have the wrong lighting.", MAX_LIGHTING_SETTINGS));
+			batch.lighting_index = 0;
+		} else if (batch.lighting_index == lighting_settings.size()) {
+			lighting_settings.push_back(settings);
+		}
+
 		total_count += gaussian_splat->count;
 		batches.push_back(batch);
 	}
@@ -318,28 +420,33 @@ void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const Re
 	RD::get_singleton()->draw_command_begin_label("Gaussian Splats");
 
 	Ref<ViewBuffers> buffers;
-	if (p_render_buffers->has_custom_data(RB_SCOPE_GAUSSIAN_SPLATS)) {
-		buffers = p_render_buffers->get_custom_data(RB_SCOPE_GAUSSIAN_SPLATS);
+	if (render_buffers->has_custom_data(RB_SCOPE_GAUSSIAN_SPLATS)) {
+		buffers = render_buffers->get_custom_data(RB_SCOPE_GAUSSIAN_SPLATS);
 	} else {
 		buffers.instantiate();
-		p_render_buffers->set_custom_data(RB_SCOPE_GAUSSIAN_SPLATS, buffers);
+		render_buffers->set_custom_data(RB_SCOPE_GAUSSIAN_SPLATS, buffers);
 	}
-	const Size2i size = p_render_buffers->get_internal_size();
-	buffers->update(total_count, size);
+	const Size2i size = render_buffers->get_internal_size();
+	buffers->update(total_count, size, use_lighting);
 
 	ViewUBO view_ubo = {};
-	const Projection projection = p_scene_data->get_cam_projection();
+	const Projection projection = scene_data->get_cam_projection();
 	MaterialStorage::store_camera(projection, view_ubo.projection);
 	MaterialStorage::store_camera(projection.inverse(), view_ubo.inv_projection);
 	view_ubo.half_size[0] = size.width * 0.5f;
 	view_ubo.half_size[1] = size.height * 0.5f;
-	view_ubo.near_distance = p_scene_data->z_near;
+	view_ubo.near_distance = scene_data->z_near;
 	RD::get_singleton()->buffer_update(buffers->view_uniform_buffer, 0, sizeof(ViewUBO), &view_ubo);
+
+	if (use_lighting) {
+		RD::get_singleton()->buffer_update(buffers->lighting_uniform_buffer, 0, lighting_settings.size() * sizeof(LightingSettings), lighting_settings.ptr());
+	}
 
 	const State state = {};
 	RD::get_singleton()->buffer_update(buffers->state_buffer, 0, sizeof(State), &state);
 
-	RID project_shader = project.shader.version_get_shader(project.shader_version, 0);
+	const LightingMode lighting_mode = use_lighting ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	RID project_shader = project.shader.version_get_shader(project.shader_version, lighting_mode);
 	RID setup_shader = bin.shader.version_get_shader(bin.shader_version, BIN_MODE_SETUP);
 	ERR_FAIL_COND(project_shader.is_null() || setup_shader.is_null());
 
@@ -348,12 +455,20 @@ void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const Re
 	RD::Uniform u_view(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, buffers->view_uniform_buffer);
 	RD::Uniform u_sort(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, buffers->sort_buffer);
 
+	RID project_uniform_set;
+	if (use_lighting) {
+		RD::Uniform u_slopes(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, buffers->slope_buffer);
+		project_uniform_set = uniform_set_cache->get_cache(project_shader, 0, u_projected, u_state, u_view, u_sort, u_slopes);
+	} else {
+		project_uniform_set = uniform_set_cache->get_cache(project_shader, 0, u_projected, u_state, u_view, u_sort);
+	}
+
 	RENDER_TIMESTAMP("> Gaussian Splats");
 	RENDER_TIMESTAMP("Project Splats");
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, project.pipeline);
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 0, u_projected, u_state, u_view, u_sort), 0);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, project.pipelines[lighting_mode]);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, project_uniform_set, 0);
 
 	for (const Batch &batch : batches) {
 		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, batch.gaussian_splat->splat_buffer);
@@ -369,6 +484,7 @@ void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const Re
 		push_constant.splat_count = batch.gaussian_splat->count;
 		push_constant.sh_degree = batch.gaussian_splat->sh_degree;
 		push_constant.sh_stride = RendererGaussianSplatStorage::get_sh_stride(batch.gaussian_splat->sh_degree) / sizeof(uint32_t);
+		push_constant.lighting_index = batch.lighting_index;
 
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh), 1);
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ProjectPushConstant));
@@ -398,29 +514,39 @@ void GaussianSplats::render(Ref<RenderSceneBuffersRD> p_render_buffers, const Re
 	buffers->read_entry_count();
 
 	RENDER_TIMESTAMP("Draw Splats");
-	if (!p_render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR)) {
-		p_render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
+	if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR)) {
+		render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
 	}
-	RID color = p_render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR);
-	_raster(buffers, p_render_buffers->get_depth_texture(), color, size);
+	RID color = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR);
+	RID surface;
+	if (use_lighting) {
+		if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE)) {
+			render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE, RD::DATA_FORMAT_R32_UINT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
+		}
+		surface = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE);
+	}
+	_raster(buffers, render_buffers->get_depth_texture(), color, surface, size);
 
-	RENDER_TIMESTAMP("Composite Splats");
-	_composite(color, p_dest_framebuffer);
+	RENDER_TIMESTAMP(use_lighting ? "Light and Composite Splats" : "Composite Splats");
+	_composite(buffers, p_render_data, p_shadow_sampler, color, surface, p_dest_framebuffer);
 	if (p_resolved_framebuffer.is_valid()) {
-		_composite(color, p_resolved_framebuffer);
+		_composite(buffers, p_render_data, p_shadow_sampler, color, surface, p_resolved_framebuffer);
 	}
 
 	RENDER_TIMESTAMP("< Gaussian Splats");
 	RD::get_singleton()->draw_command_end_label();
 }
 
-GaussianSplats::GaussianSplats() {
-	Vector<String> default_mode;
-	default_mode.push_back("");
+GaussianSplats::GaussianSplats(uint32_t p_max_directional_lights) {
+	Vector<String> lighting_modes;
+	lighting_modes.push_back("");
+	lighting_modes.push_back("\n#define USE_LIGHTING\n");
 
-	project.shader.initialize(default_mode);
+	project.shader.initialize(lighting_modes);
 	project.shader_version = project.shader.version_create();
-	project.pipeline = RD::get_singleton()->compute_pipeline_create(project.shader.version_get_shader(project.shader_version, 0));
+	for (int i = 0; i < LIGHTING_MODE_MAX; i++) {
+		project.pipelines[i] = RD::get_singleton()->compute_pipeline_create(project.shader.version_get_shader(project.shader_version, i));
+	}
 
 	Vector<String> sort_modes;
 	sort_modes.push_back("\n#define MODE_BLOCK\n");
@@ -446,9 +572,11 @@ GaussianSplats::GaussianSplats() {
 		bin.pipelines[i] = RD::get_singleton()->compute_pipeline_create(bin.shader.version_get_shader(bin.shader_version, i));
 	}
 
-	raster.shader.initialize(default_mode);
+	raster.shader.initialize(lighting_modes);
 	raster.shader_version = raster.shader.version_create();
-	raster.pipeline = RD::get_singleton()->compute_pipeline_create(raster.shader.version_get_shader(raster.shader_version, 0));
+	for (int i = 0; i < LIGHTING_MODE_MAX; i++) {
+		raster.pipelines[i] = RD::get_singleton()->compute_pipeline_create(raster.shader.version_get_shader(raster.shader_version, i));
+	}
 
 	// Colors have premultiplied alpha.
 	RD::PipelineColorBlendState::Attachment blend_attachment;
@@ -462,9 +590,16 @@ GaussianSplats::GaussianSplats() {
 	RD::PipelineColorBlendState blend_state;
 	blend_state.attachments.push_back(blend_attachment);
 
-	composite.shader.initialize(default_mode);
+	String composite_defines = "\n#define MAX_VIEWS " + itos(RendererSceneRender::MAX_RENDER_VIEWS) + "\n";
+	composite_defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(p_max_directional_lights) + "\n";
+#ifdef REAL_T_IS_DOUBLE
+	composite_defines += "\n#define USE_DOUBLE_PRECISION\n";
+#endif
+	composite.shader.initialize(lighting_modes, composite_defines);
 	composite.shader_version = composite.shader.version_create();
-	composite.pipeline.setup(composite.shader.version_get_shader(composite.shader_version, 0), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
+	for (int i = 0; i < LIGHTING_MODE_MAX; i++) {
+		composite.pipelines[i].setup(composite.shader.version_get_shader(composite.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
+	}
 }
 
 GaussianSplats::~GaussianSplats() {

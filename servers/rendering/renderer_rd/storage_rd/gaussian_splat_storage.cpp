@@ -123,6 +123,19 @@ void GaussianSplatStorage::gaussian_splat_instance_set_transform(RID p_instance,
 	instance->transform = p_transform;
 }
 
+void GaussianSplatStorage::gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->layer_mask = p_mask;
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->captured_light_energy = p_captured_light_energy;
+	instance->scene_light_energy = p_scene_light_energy;
+}
+
 GaussianSplatStorage::GaussianSplatStorage() {
 	singleton = this;
 }

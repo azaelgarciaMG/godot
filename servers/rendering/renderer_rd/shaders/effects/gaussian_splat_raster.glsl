@@ -50,6 +50,16 @@ layout(set = 0, binding = 6, std140) uniform View {
 }
 view;
 
+#ifdef USE_LIGHTING
+layout(set = 0, binding = 7, std430) restrict readonly buffer Slopes {
+	uint data[];
+}
+slopes;
+
+// Distance to the surface, as float bits with the lighting index.
+layout(r32ui, set = 0, binding = 8) uniform restrict writeonly uimage2D dest_surface;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	uvec2 bin_grid;
 	uint bin_size; // In pixels.
@@ -60,6 +70,9 @@ layout(push_constant, std430) uniform Params {
 params;
 
 shared ProjectedSplat batch[BATCH_SIZE];
+#ifdef USE_LIGHTING
+shared vec3 batch_surfaces[BATCH_SIZE]; // Depth value at the center, and how it changes per pixel.
+#endif
 shared uint batch_masks[SUBTILE_COUNT * MASK_WORDS]; // Splats of the batch that overlap each subtile.
 shared uint unfinished;
 
@@ -92,6 +105,13 @@ void main() {
 	}
 	vec3 color = vec3(0.0);
 	float transmittance = 1.0;
+#ifdef USE_LIGHTING
+	// In perspective, the inverse of the distance is what changes linearly over a flat surface.
+	bool orthogonal = view.data.projection[2][3] == 0.0;
+	float distance_sum = 0.0;
+	float weight_sum = 0.0;
+	uint lighting_index = 0;
+#endif
 
 	for (uint batch_first = first; batch_first < last; batch_first += BATCH_SIZE) {
 		for (uint i = local_index; i < SUBTILE_COUNT * MASK_WORDS; i += INVOCATION_COUNT) {
@@ -104,10 +124,15 @@ void main() {
 		barrier();
 
 		if (local_index < BATCH_SIZE && batch_first + local_index < last) {
-			ProjectedSplat splat = projected_splats.data[entries.data[batch_first + local_index]];
+			uint splat_index = entries.data[batch_first + local_index];
+			ProjectedSplat splat = projected_splats.data[splat_index];
 			SplatShape shape = get_splat_shape(splat, unpackHalf2x16(splat.color_ba).y);
 			if (splat_overlaps_square(shape, tile_center - splat.center, float(TILE_SIZE) * 0.5)) {
 				batch[local_index] = splat;
+#ifdef USE_LIGHTING
+				vec2 slope = unpackHalf2x16(slopes.data[splat_index]) / SLOPE_SCALE;
+				batch_surfaces[local_index] = orthogonal ? vec3(1.0, slope) * splat.distance : vec3(1.0, -slope) / splat.distance;
+#endif
 				for (uint i = 0; i < SUBTILE_COUNT; i++) {
 					vec2 subtile_center = (vec2(gl_WorkGroupID.xy * SUBTILES_PER_SIDE + uvec2(i % SUBTILES_PER_SIDE, i / SUBTILES_PER_SIDE)) + 0.5) * float(SUBTILE_SIZE);
 					if (splat_overlaps_square(shape, subtile_center - splat.center, float(SUBTILE_SIZE) * 0.5)) {
@@ -145,6 +170,20 @@ void main() {
 					continue;
 				}
 
+#ifdef USE_LIGHTING
+				float weight = alpha * transmittance;
+				vec3 surface = batch_surfaces[index];
+				// Limited because splats can extend past the horizon of the surface.
+				float surface_depth = max(surface.x + dot(offset, surface.yz), surface.x * 0.1);
+				// Averaging the inverse would give too much weight to faint splats near the camera.
+				distance_sum += (orthogonal ? surface_depth : 1.0 / surface_depth) * weight;
+				weight_sum += weight;
+				// The splat that makes the pixel mostly opaque decides, as settings can't be blended.
+				if (transmittance > 0.5) {
+					lighting_index = floatBitsToUint(batch[index].distance) & LIGHTING_INDEX_MASK;
+				}
+#endif
+
 				// Blended in the sRGB-encoded space splats are trained in.
 				color += vec3(unpackHalf2x16(batch[index].color_rg), color_ba.x) * (alpha * transmittance);
 				transmittance *= 1.0 - alpha;
@@ -174,5 +213,9 @@ void main() {
 
 	if (on_screen) {
 		imageStore(dest_color, pixel, vec4(color, 1.0 - transmittance));
+#ifdef USE_LIGHTING
+		float surface_distance = distance_sum / max(weight_sum, 1e-6);
+		imageStore(dest_surface, pixel, uvec4(floatBitsToUint(pack_lighting_index(surface_distance, lighting_index))));
+#endif
 	}
 }

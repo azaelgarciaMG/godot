@@ -113,6 +113,8 @@ public:
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }
 	virtual void gaussian_splat_instance_free(RID p_instance) {}
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
+	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
+	virtual void gaussian_splat_instance_set_light_energy(RID p_instance, float p_captured_light_energy, float p_scene_light_energy) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

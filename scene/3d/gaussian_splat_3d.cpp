@@ -33,6 +33,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+#include "servers/rendering/rendering_server.h"
 
 void GaussianSplat3D::_splats_changed() {
 	update_gizmos();
@@ -65,6 +66,28 @@ Ref<GaussianSplatData> GaussianSplat3D::get_splats() const {
 	return splats;
 }
 
+void GaussianSplat3D::_update_light_energy() {
+	RS::get_singleton()->instance_set_gaussian_splat_light_energy(get_instance(), captured_light_energy, scene_light_energy);
+}
+
+void GaussianSplat3D::set_captured_light_energy(float p_energy) {
+	captured_light_energy = MAX(p_energy, 0.0f);
+	_update_light_energy();
+}
+
+float GaussianSplat3D::get_captured_light_energy() const {
+	return captured_light_energy;
+}
+
+void GaussianSplat3D::set_scene_light_energy(float p_energy) {
+	scene_light_energy = MAX(p_energy, 0.0f);
+	_update_light_energy();
+}
+
+float GaussianSplat3D::get_scene_light_energy() const {
+	return scene_light_energy;
+}
+
 AABB GaussianSplat3D::get_aabb() const {
 	return splats.is_valid() ? splats->get_aabb() : AABB();
 }
@@ -86,5 +109,15 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_splats", "splats"), &GaussianSplat3D::set_splats);
 	ClassDB::bind_method(D_METHOD("get_splats"), &GaussianSplat3D::get_splats);
 
+	ClassDB::bind_method(D_METHOD("set_captured_light_energy", "energy"), &GaussianSplat3D::set_captured_light_energy);
+	ClassDB::bind_method(D_METHOD("get_captured_light_energy"), &GaussianSplat3D::get_captured_light_energy);
+
+	ClassDB::bind_method(D_METHOD("set_scene_light_energy", "energy"), &GaussianSplat3D::set_scene_light_energy);
+	ClassDB::bind_method(D_METHOD("get_scene_light_energy"), &GaussianSplat3D::get_scene_light_energy);
+
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "splats", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatData::get_class_static()), "set_splats", "get_splats");
+
+	ADD_GROUP("Lighting", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "captured_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_captured_light_energy", "get_captured_light_energy");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scene_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_scene_light_energy", "get_scene_light_energy");
 }

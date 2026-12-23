@@ -41,6 +41,13 @@ layout(set = 0, binding = 3, std430) restrict writeonly buffer SortBuffer {
 }
 sort_buffer;
 
+#ifdef USE_LIGHTING
+layout(set = 0, binding = 4, std430) restrict writeonly buffer Slopes {
+	uint data[]; // Change of the distance per pixel, as half floats.
+}
+slopes;
+#endif
+
 layout(set = 1, binding = 0, std430) restrict readonly buffer Splats {
 	Splat data[];
 }
@@ -57,7 +64,8 @@ layout(push_constant, std430) uniform Params {
 	uint splat_count;
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
-	uint pad[2];
+	uint lighting_index;
+	uint pad;
 }
 params;
 
@@ -218,7 +226,8 @@ void main() {
 	projected.center = center;
 	projected.major_axis = direction / sqrt(major);
 	projected.axis_ratio = sqrt(major / minor);
-	projected.distance = get_view_distance(view_position, view.data.projection);
+	float view_distance = get_view_distance(view_position, view.data.projection);
+	projected.distance = pack_lighting_index(view_distance, params.lighting_index);
 
 	// The center can be outside of the screen, but some of the splat has to be inside.
 	SplatShape shape = get_splat_shape(projected, opacity);
@@ -234,6 +243,15 @@ void main() {
 
 	uint output_index = atomicAdd(state.data.visible_count, 1);
 	projected_splats.data[output_index] = projected;
+#ifdef USE_LIGHTING
+	// Most splats are flat and lie on a surface. This follows its slope, by taking the average distance of
+	// the Gaussian at each pixel.
+	bool orthogonal = view.data.projection[2][3] == 0.0;
+	vec3 distance_axis = (orthogonal ? vec3(0.0, 0.0, -1.0) : view_position / view_distance) * transform;
+	vec2 covariance = vec2(dot(distance_axis, pixel_x), dot(distance_axis, pixel_y));
+	vec2 slope = vec2(c * covariance.x - b * covariance.y, a * covariance.y - b * covariance.x) / (a * c - b * b);
+	slopes.data[output_index] = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
+#endif
 	// Distances are positive, so their bits sort like the values.
-	sort_buffer.data[output_index] = uvec2(floatBitsToUint(projected.distance), output_index);
+	sort_buffer.data[output_index] = uvec2(floatBitsToUint(view_distance), output_index);
 }
