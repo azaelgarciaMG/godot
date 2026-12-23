@@ -954,6 +954,7 @@ public:
 	uint32_t reflection_probe_instance_get_resolution(RID p_instance);
 	RID reflection_probe_instance_get_framebuffer(RID p_instance, int p_index);
 	RID reflection_probe_instance_get_depth_framebuffer(RID p_instance, int p_index);
+	RID reflection_probe_instance_get_depth_texture(RID p_instance);
 
 	_FORCE_INLINE_ RID reflection_probe_instance_get_probe(RID p_instance) {
 		ReflectionProbeInstance *rpi = reflection_probe_instance_owner.get_or_null(p_instance);

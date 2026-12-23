@@ -89,13 +89,24 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Can't save the baked light to \"%s\" (error: %s)."), p_path, error_names[err]));
 		return;
 	}
-	baked_light->set_path(p_path, true);
 
-	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
-	undo_redo->create_action(TTR("Bake Gaussian Splat Light"));
-	undo_redo->add_do_property(node, "baked_light", baked_light);
-	undo_redo->add_undo_property(node, "baked_light", node->get_baked_light());
-	undo_redo->commit_action();
+	// Update what is already loaded from that file, so everything that uses it keeps doing so. There is nothing
+	// to undo then, just like when baking other kinds of light, as the file was overwritten.
+	Ref<GaussianSplatBakedLight> loaded = ResourceCache::get_ref(p_path);
+	if (loaded.is_valid()) {
+		loaded->set_data(baked_light->get_data(), baked_light->get_splats_hash());
+		baked_light = loaded;
+	} else {
+		baked_light->set_path(p_path, true);
+	}
+
+	if (node->get_baked_light() != baked_light) {
+		EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+		undo_redo->create_action(TTR("Bake Gaussian Splat Light"));
+		undo_redo->add_do_property(node, "baked_light", baked_light);
+		undo_redo->add_undo_property(node, "baked_light", node->get_baked_light());
+		undo_redo->commit_action();
+	}
 
 	EditorToaster::get_singleton()->popup_str(vformat(TTRN("Baked %d light.", "Baked %d lights.", baker.get_light_count()), baker.get_light_count()));
 }

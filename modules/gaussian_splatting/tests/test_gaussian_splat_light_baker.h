@@ -124,6 +124,30 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 		CHECK(baked_light->get_splat_light(1).r == doctest::Approx(3.0 / Math::sqrt(5.0)).epsilon(0.01));
 	}
 
+	SUBCASE("Only used for the same splats") {
+		const Ref<GaussianSplatBakedLight> baked_light = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked_light.is_valid());
+		splats->set_baked_light(baked_light);
+		const int warning_count = splats->get_configuration_warnings().size();
+
+		CHECK(baked_light->is_made_for(create_splats({ Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(100, 0, 0) })));
+		CHECK_FALSE(baked_light->is_made_for(create_splats({ Vector3(0, 0, 0), Vector3(1, 0, 0) })));
+		CHECK_FALSE(baked_light->is_made_for(Ref<GaussianSplatData>()));
+
+		// The same number of splats, but others.
+		const Ref<GaussianSplatData> other = create_splats({ Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(50, 0, 0) });
+		CHECK_FALSE(baked_light->is_made_for(other));
+		splats->set_splats(other);
+		CHECK(splats->get_configuration_warnings().size() == warning_count + 1);
+
+		// The hash has to survive saving, and files without one still work.
+		Ref<GaussianSplatBakedLight> copy = baked_light->duplicate();
+		CHECK(copy->get_splats_hash() == baked_light->get_splats_hash());
+		CHECK_FALSE(copy->is_made_for(other));
+		copy->set_data(baked_light->get_data(), 0);
+		CHECK(copy->is_made_for(other));
+	}
+
 	SUBCASE("Shadows") {
 		if (StaticRaycaster::create().is_valid()) {
 			light->set_shadow(true);

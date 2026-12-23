@@ -2195,7 +2195,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool ce_pre_transparent_resolved_depth = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
 
 	const PagedArray<RID> *visible_gaussian_splats = RendererRD::GaussianSplatStorage::get_singleton()->get_visible_instances();
-	bool using_gaussian_splats = rb_data.is_valid() && !is_reflection_probe && visible_gaussian_splats != nullptr && visible_gaussian_splats->size() > 0;
+	bool using_gaussian_splats = (rb_data.is_valid() || is_reflection_probe) && visible_gaussian_splats != nullptr && visible_gaussian_splats->size() > 0;
 
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;

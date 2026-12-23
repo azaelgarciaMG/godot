@@ -10,14 +10,16 @@
 		The lighting of the capture is part of the colors of the splats. Lights in the scene are added on top of it, including the shadows that other objects cast on the splats. Use [member captured_light_energy] and [member scene_light_energy] to adjust the balance between both.
 		Lights that never change can be baked into the splats, so that they don't cost any performance. To do this, set [member Light3D.light_bake_mode] to [constant Light3D.BAKE_STATIC] and use [b]Bake Light[/b] at the top of the 3D editor while the node is selected. Other lights still affect the splats in real time. Meshes only cast baked shadows if [member GeometryInstance3D.gi_mode] is [constant GeometryInstance3D.GI_MODE_STATIC] and they don't have a skeleton. Each splat only stores a single color of light, so baked shadows can't have more detail than the size of the splats. Use real-time lights for small and sharp shadows. Bake again after changing static lights and geometry, or moving the splats.
 		[b]Note:[/b] Gaussian splats have no surface normals, so they are lit as if they were always facing the light, unless [member surface_shading] is used. They don't have specular reflections. Light projectors, ambient light and global illumination don't affect them, and shadows on them don't get softer with [member Light3D.light_size] or [member Light3D.light_angular_distance].
-		[b]Note:[/b] Gaussian splats aren't affected by fog, and don't cast shadows. They also don't appear in reflection probes and in viewports with multiple views, such as when using XR.
+		[b]Note:[/b] Gaussian splats aren't affected by fog, and don't cast shadows. They also don't appear in viewports with multiple views, such as when using XR.
 		[b]Note:[/b] Transparent materials are always drawn over Gaussian splats, even when they are behind them.
+		[b]Note:[/b] To light other objects with the colors of the capture, place a [ReflectionProbe] around them. It captures the splats together with the lights that affect them. As this is expensive, use [constant ReflectionProbe.UPDATE_ONCE]. Such a probe doesn't notice when the splats or their lighting change.
 	</description>
 	<tutorials>
 	</tutorials>
 	<members>
 		<member name="baked_light" type="GaussianSplatBakedLight" setter="set_baked_light" getter="get_baked_light">
 			The light that static lights add to each splat. While this is set, lights with the [constant Light3D.BAKE_STATIC] mode don't affect the splats in real time. It's multiplied by [member scene_light_energy].
+			This is ignored if it was baked for a resource other than [member splats], or if that one was imported again from a different file.
 		</member>
 		<member name="captured_light_color" type="Color" setter="set_captured_light_color" getter="get_captured_light_color" default="Color(1, 1, 1, 1)">
 			Tints the original colors of the splats, for example to make them warmer or colder. This doesn't affect the light added by the scene.

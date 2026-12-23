@@ -514,6 +514,6 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 
 	Ref<GaussianSplatBakedLight> baked_light;
 	baked_light.instantiate();
-	baked_light->set_data(packed);
+	baked_light->set_data(packed, data->get_splats_hash());
 	return baked_light;
 }

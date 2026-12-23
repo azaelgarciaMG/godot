@@ -330,6 +330,65 @@ bool affects_splats(uint p_light_mask, uint p_bake_mode, LightingSettings p_sett
 	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.skip_static_lights == 0 || p_bake_mode != LIGHT_BAKE_STATIC);
 }
 
+// Whether a light can reach a position, without considering shadows.
+bool reaches_position(LightData p_light, uint p_type, vec3 p_position) {
+	vec3 from_light = p_position - p_light.position;
+	float light_distance = length(from_light);
+	if (p_type == LIGHT_TYPE_AREA) {
+		// Their range starts at the closest point.
+		light_distance -= 0.5 * length(vec2(length(p_light.area_width), length(p_light.area_height)));
+	} else if (p_type == LIGHT_TYPE_SPOT && dot(from_light, p_light.direction) <= p_light.cone_angle * light_distance) {
+		return false;
+	}
+	return light_distance * p_light.inv_radius < 1.0;
+}
+
+// Checks if there is any light before doing the expensive work of estimating the normal.
+bool has_scene_light(vec3 p_position, LightingSettings p_settings) {
+	for (uint i = 0; i < params.directional_light_count; i++) {
+		if (affects_splats(directional_lights.data[i].mask, directional_lights.data[i].bake_mode, p_settings)) {
+			return true;
+		}
+	}
+
+	uvec2 cluster_position = uvec2(gl_FragCoord.xy) >> params.cluster_shift;
+	uint cluster_offset = (params.cluster_width * cluster_position.y + cluster_position.x) * (params.max_cluster_element_count_div_32 + 32);
+	uint cluster_z = uint(clamp((-p_position.z / scene_data_block.data.z_far) * 32.0, 0.0, 31.0));
+
+	for (uint type = 0; type < LIGHT_TYPE_COUNT; type++) {
+		uint range = cluster_buffer.data[cluster_offset + params.max_cluster_element_count_div_32 + cluster_z];
+		uint first = range & 0xFFFF;
+		uint last = range >> 16;
+
+		for (uint word = first / 32; word * 32 < last; word++) {
+			uint mask = cluster_buffer.data[cluster_offset + word];
+			while (mask != 0) {
+				uint index = word * 32 + findLSB(mask);
+				mask &= mask - 1;
+				if (index < first || index >= last) {
+					continue;
+				}
+
+				LightData light;
+				if (type == LIGHT_TYPE_OMNI) {
+					light = omni_lights.data[index];
+				} else if (type == LIGHT_TYPE_SPOT) {
+					light = spot_lights.data[index];
+				} else {
+					light = area_lights.data[index];
+				}
+				if (affects_splats(light.mask, light.bake_mode, p_settings) && reaches_position(light, type, p_position)) {
+					return true;
+				}
+			}
+		}
+
+		cluster_offset += params.cluster_type_size;
+	}
+
+	return false;
+}
+
 vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, LightingSettings p_settings) {
 	mat2 disk_rotation = get_disk_rotation();
 	vec3 light = vec3(0.0);
@@ -541,10 +600,13 @@ void main() {
 		vec3 unlit_color = color.rgb;
 #endif
 		float surface_distance = uintBitsToFloat(surface);
-		vec4 normal = settings.surface_shading > 0.0 ? estimate_normal(surface_distance) : vec4(0.0);
-		vec3 light = settings.scene_light_energy * get_scene_light(get_view_position(surface_distance), normal.xyz, settings.surface_shading * normal.w, settings);
-		// Negative lights can't remove more than what is there.
-		color.rgb = max(color.rgb + unlit_color * light, vec3(0.0));
+		vec3 position = get_view_position(surface_distance);
+		if (settings.surface_shading <= 0.0 || has_scene_light(position, settings)) {
+			vec4 normal = settings.surface_shading > 0.0 ? estimate_normal(surface_distance) : vec4(0.0);
+			vec3 light = settings.scene_light_energy * get_scene_light(position, normal.xyz, settings.surface_shading * normal.w, settings);
+			// Negative lights can't remove more than what is there.
+			color.rgb = max(color.rgb + unlit_color * light, vec3(0.0));
+		}
 	}
 #endif
 

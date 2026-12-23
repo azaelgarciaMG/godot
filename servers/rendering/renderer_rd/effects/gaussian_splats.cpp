@@ -391,18 +391,29 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 
 	// Clouds with baked light already include the static lights.
 	LightStorage *light_storage = LightStorage::get_singleton();
-	uint32_t light_mask = 0;
-	uint32_t non_static_light_mask = 0;
+	struct Light {
+		uint32_t cull_mask = 0;
+		bool is_static = false;
+		bool is_directional = false;
+		AABB aabb;
+	};
+	LocalVector<Light> lights;
 	for (uint64_t i = 0; i < p_render_data->lights->size(); i++) {
-		const RID light = light_storage->light_instance_get_base_light((*p_render_data->lights)[i]);
-		if (light_storage->light_get_type(light) == RSE::LIGHT_DIRECTIONAL && light_storage->light_directional_get_sky_mode(light) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
-			continue;
+		const RID light_instance = (*p_render_data->lights)[i];
+		const RID base = light_storage->light_instance_get_base_light(light_instance);
+		Light light;
+		light.is_directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
+		if (light.is_directional) {
+			if (light_storage->light_directional_get_sky_mode(base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
+				continue;
+			}
+		} else {
+			// The scale of lights doesn't change their range.
+			light.aabb = light_storage->light_instance_get_base_transform(light_instance).orthonormalized().xform(light_storage->light_get_aabb(base));
 		}
-		const uint32_t cull_mask = light_storage->light_get_cull_mask(light);
-		light_mask |= cull_mask;
-		if (light_storage->light_get_bake_mode(light) != RSE::LIGHT_BAKE_STATIC) {
-			non_static_light_mask |= cull_mask;
-		}
+		light.cull_mask = light_storage->light_get_cull_mask(base);
+		light.is_static = light_storage->light_get_bake_mode(base) == RSE::LIGHT_BAKE_STATIC;
+		lights.push_back(light);
 	}
 
 	const Transform3D view_transform = scene_data->cam_transform.affine_inverse();
@@ -440,9 +451,13 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			settings.skip_static_lights = 1;
 		}
 		settings.layer_mask = instance->layer_mask;
-		if (settings.layer_mask & (settings.skip_static_lights ? non_static_light_mask : light_mask)) {
-			settings.scene_light_energy = instance->scene_light_energy;
-			settings.surface_shading = instance->surface_shading;
+		const AABB aabb = instance->transform.xform(gaussian_splat->aabb);
+		for (const Light &light : lights) {
+			if ((light.cull_mask & settings.layer_mask) && !(light.is_static && settings.skip_static_lights) && (light.is_directional || light.aabb.intersects(aabb))) {
+				settings.scene_light_energy = instance->scene_light_energy;
+				settings.surface_shading = instance->surface_shading;
+				break;
+			}
 		}
 		use_lighting = use_lighting || settings.scene_light_energy > 0.0f;
 		use_unlit_color = use_unlit_color || batch.baked_light_energy > 0.0f || batch.captured_light.r != 1.0f || batch.captured_light.g != 1.0f || batch.captured_light.b != 1.0f;
@@ -584,7 +599,9 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		}
 		surface = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE);
 	}
-	_raster(buffers, render_buffers->get_depth_texture(), color, unlit_color, surface, size);
+	// Reflection probes have their own depth buffer.
+	const RID depth = p_render_data->reflection_probe.is_valid() ? light_storage->reflection_probe_instance_get_depth_texture(p_render_data->reflection_probe) : render_buffers->get_depth_texture();
+	_raster(buffers, depth, color, unlit_color, surface, size);
 
 	RENDER_TIMESTAMP(use_lighting ? "Light and Composite Splats" : "Composite Splats");
 	_composite(buffers, p_render_data, p_shadow_sampler, color, unlit_color, surface, p_dest_framebuffer);

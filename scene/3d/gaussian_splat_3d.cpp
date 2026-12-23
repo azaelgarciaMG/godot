@@ -37,7 +37,7 @@
 
 void GaussianSplat3D::_splats_changed() {
 	update_gizmos();
-	update_configuration_warnings();
+	_update_baked_light();
 }
 
 void GaussianSplat3D::set_splats(const Ref<GaussianSplatData> &p_splats) {
@@ -59,8 +59,7 @@ void GaussianSplat3D::set_splats(const Ref<GaussianSplatData> &p_splats) {
 		set_base(RID());
 	}
 
-	update_gizmos();
-	update_configuration_warnings();
+	_splats_changed();
 }
 
 Ref<GaussianSplatData> GaussianSplat3D::get_splats() const {
@@ -107,8 +106,8 @@ float GaussianSplat3D::get_surface_shading() const {
 	return surface_shading;
 }
 
-void GaussianSplat3D::_baked_light_changed() {
-	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() ? baked_light->get_data() : Vector<uint8_t>());
+void GaussianSplat3D::_update_baked_light() {
+	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() && baked_light->is_made_for(splats) ? baked_light->get_data() : Vector<uint8_t>());
 	update_configuration_warnings();
 }
 
@@ -117,7 +116,7 @@ void GaussianSplat3D::set_baked_light(const Ref<GaussianSplatBakedLight> &p_bake
 		return;
 	}
 
-	const Callable changed_callback = callable_mp(this, &GaussianSplat3D::_baked_light_changed);
+	const Callable changed_callback = callable_mp(this, &GaussianSplat3D::_update_baked_light);
 	if (baked_light.is_valid()) {
 		baked_light->disconnect_changed(changed_callback);
 	}
@@ -128,7 +127,7 @@ void GaussianSplat3D::set_baked_light(const Ref<GaussianSplatBakedLight> &p_bake
 		baked_light->connect_changed(changed_callback);
 	}
 
-	_baked_light_changed();
+	_update_baked_light();
 }
 
 Ref<GaussianSplatBakedLight> GaussianSplat3D::get_baked_light() const {
@@ -147,7 +146,7 @@ PackedStringArray GaussianSplat3D::get_configuration_warnings() const {
 	}
 	if (splats.is_null()) {
 		warnings.push_back(RTR("Nothing is visible because no splats have been assigned. Import a Gaussian splat PLY file and assign it to the \"splats\" property."));
-	} else if (baked_light.is_valid() && baked_light->get_splat_count() != splats->get_splat_count()) {
+	} else if (baked_light.is_valid() && !baked_light->is_made_for(splats)) {
 		warnings.push_back(RTR("The baked light is ignored because it was made for different splats. Bake the lights again."));
 	}
 

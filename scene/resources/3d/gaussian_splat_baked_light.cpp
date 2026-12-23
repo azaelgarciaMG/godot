@@ -32,10 +32,27 @@
 
 #include "core/object/class_db.h"
 
-void GaussianSplatBakedLight::set_data(const Vector<uint8_t> &p_data) {
+void GaussianSplatBakedLight::set_data(const Vector<uint8_t> &p_data, uint32_t p_splats_hash) {
 	ERR_FAIL_COND(p_data.size() % sizeof(uint32_t) != 0);
 	data = p_data;
+	splats_hash = p_splats_hash;
 	emit_changed();
+}
+
+void GaussianSplatBakedLight::_set_data(const Vector<uint8_t> &p_data) {
+	set_data(p_data, splats_hash);
+}
+
+void GaussianSplatBakedLight::_set_splats_hash(uint32_t p_hash) {
+	set_data(data, p_hash);
+}
+
+bool GaussianSplatBakedLight::is_made_for(const Ref<GaussianSplatData> &p_splats) const {
+	if (p_splats.is_null() || p_splats->get_splat_count() != get_splat_count()) {
+		return false;
+	}
+	// Files from before there was a hash only have the number of splats to compare.
+	return splats_hash == 0 || splats_hash == p_splats->get_splats_hash();
 }
 
 int GaussianSplatBakedLight::get_splat_count() const {
@@ -51,8 +68,12 @@ void GaussianSplatBakedLight::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_splat_count"), &GaussianSplatBakedLight::get_splat_count);
 	ClassDB::bind_method(D_METHOD("get_splat_light", "index"), &GaussianSplatBakedLight::get_splat_light);
 
-	ClassDB::bind_method(D_METHOD("_set_data", "data"), &GaussianSplatBakedLight::set_data);
+	ClassDB::bind_method(D_METHOD("_set_data", "data"), &GaussianSplatBakedLight::_set_data);
 	ClassDB::bind_method(D_METHOD("_get_data"), &GaussianSplatBakedLight::get_data);
 
+	ClassDB::bind_method(D_METHOD("_set_splats_hash", "hash"), &GaussianSplatBakedLight::_set_splats_hash);
+	ClassDB::bind_method(D_METHOD("_get_splats_hash"), &GaussianSplatBakedLight::get_splats_hash);
+
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_data", "_get_data");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "_splats_hash", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_splats_hash", "_get_splats_hash");
 }

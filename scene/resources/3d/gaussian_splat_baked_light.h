@@ -31,19 +31,27 @@
 #pragma once
 
 #include "core/io/resource.h"
+#include "scene/resources/3d/gaussian_splat_data.h"
 
 class GaussianSplatBakedLight : public Resource {
 	GDCLASS(GaussianSplatBakedLight, Resource);
 
 	Vector<uint8_t> data;
+	uint32_t splats_hash = 0;
+
+	void _set_data(const Vector<uint8_t> &p_data);
+	void _set_splats_hash(uint32_t p_hash);
 
 protected:
 	static void _bind_methods();
 
 public:
-	// One value per splat, packed as RGBE9995.
-	void set_data(const Vector<uint8_t> &p_data);
+	// One value per splat, packed as RGBE9995. The hash is the one of the splats it was made for.
+	void set_data(const Vector<uint8_t> &p_data, uint32_t p_splats_hash);
 	const Vector<uint8_t> &get_data() const { return data; }
+
+	uint32_t get_splats_hash() const { return splats_hash; }
+	bool is_made_for(const Ref<GaussianSplatData> &p_splats) const;
 
 	int get_splat_count() const;
 	Color get_splat_light(int p_index) const;

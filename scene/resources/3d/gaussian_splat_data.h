@@ -43,6 +43,7 @@ class GaussianSplatData : public Resource {
 	AABB aabb;
 	Vector<uint8_t> splats;
 	Vector<uint8_t> sh;
+	mutable uint32_t splats_hash = 0; // Calculated when needed.
 
 	void _set_data(const Dictionary &p_data);
 	Dictionary _get_data() const;
@@ -55,6 +56,9 @@ public:
 	Error set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb);
 	const Vector<uint8_t> &get_packed_splats() const { return splats; }
 	const Vector<uint8_t> &get_packed_sh() const { return sh; }
+
+	// Identifies the splats, to detect data that was made for others. It's never 0.
+	uint32_t get_splats_hash() const;
 
 	int get_splat_count() const { return splat_count; }
 	int get_sh_degree() const { return sh_degree; }

@@ -45,7 +45,7 @@ class GaussianSplat3D : public VisualInstance3D {
 	float surface_shading = 0.0;
 
 	void _splats_changed();
-	void _baked_light_changed();
+	void _update_baked_light();
 	void _update_lighting();
 
 protected:

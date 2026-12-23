@@ -1933,6 +1933,15 @@ RID LightStorage::reflection_probe_instance_get_depth_framebuffer(RID p_instance
 	return atlas->depth_fb;
 }
 
+RID LightStorage::reflection_probe_instance_get_depth_texture(RID p_instance) {
+	ReflectionProbeInstance *rpi = reflection_probe_instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL_V(rpi, RID());
+
+	ReflectionAtlas *atlas = reflection_atlas_owner.get_or_null(rpi->atlas);
+	ERR_FAIL_NULL_V(atlas, RID());
+	return atlas->depth_buffer;
+}
+
 ClusterBuilderRD *LightStorage::reflection_probe_instance_get_cluster_builder(RID p_instance, ClusterBuilderSharedDataRD *p_cluster_builder_shared) {
 	ReflectionProbeInstance *rpi = reflection_probe_instance_owner.get_or_null(p_instance);
 	ReflectionAtlas *ra = reflection_atlas_owner.get_or_null(rpi->atlas);
