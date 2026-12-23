@@ -16,45 +16,34 @@ struct Splat {
 	vec4 scale;
 };
 
-// Must match gaussian_splat_raster.glsl.
-struct ProjectedSplat {
-	vec4 center_extent; // NDC position, and quad half-size in standard deviations.
-	vec4 axes; // Quad half-axes in NDC (major XY, minor XY).
-	vec4 color; // sRGB-encoded color, and opacity.
-};
+#include "gaussian_splat_inc.glsl"
 
 layout(set = 0, binding = 0, std430) restrict writeonly buffer ProjectedSplats {
 	ProjectedSplat data[];
 }
 projected_splats;
 
-layout(set = 0, binding = 1, std430) restrict buffer DrawArguments {
-	uint vertex_count;
-	uint instance_count;
-	uint first_vertex;
-	uint first_instance;
+layout(set = 0, binding = 1, std430) restrict buffer State {
+	SplatState data;
 }
-draw_arguments;
+state;
 
 layout(set = 0, binding = 2, std140) uniform View {
-	mat4 projection;
-	vec2 half_size; // Half the viewport size, in pixels.
-	vec2 pad;
+	SplatView data;
 }
 view;
 
-// Has to stay identical to the declaration in sort.glsl, which binds the same uniform set.
-layout(set = 1, binding = 0, std430) restrict buffer SortBuffer {
-	vec2 data[];
+layout(set = 0, binding = 3, std430) restrict writeonly buffer SortBuffer {
+	uvec2 data[]; // Distance to the camera as float bits, and projected splat index.
 }
 sort_buffer;
 
-layout(set = 2, binding = 0, std430) restrict readonly buffer Splats {
+layout(set = 1, binding = 0, std430) restrict readonly buffer Splats {
 	Splat data[];
 }
 splats;
 
-layout(set = 2, binding = 1, std430) restrict readonly buffer SphericalHarmonics {
+layout(set = 1, binding = 1, std430) restrict readonly buffer SphericalHarmonics {
 	uint data[];
 }
 spherical_harmonics;
@@ -63,21 +52,20 @@ layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
 	vec3 camera_position; // In the space of the splat cloud.
 	uint splat_count;
-	uint output_offset;
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
-	uint pad;
+	uint pad[2];
 }
 params;
 
-// Sorts after every visible splat, as those have a negative view-space Z.
-#define CULLED_SORT_KEY 1e20
-// Centers can be this far outside of the screen before the splat is dropped.
-#define CULL_MARGIN 1.2
+// The shape of splats is projected as if their center wasn't farther out than this, in NDC. The linear
+// approximation breaks down at grazing angles, and would stretch them over the whole screen. Dropping
+// them instead makes large splats pop in and out at the borders.
+#define MAX_SHAPE_NDC 1.05
+// Splats fade out when their center is within this many standard deviations of the near plane.
+#define NEAR_FADE_DEVIATIONS 3.0
 // Low-pass filter that keeps splats from getting thinner than a pixel, in pixels squared.
 #define PIXEL_VARIANCE 0.3
-#define MAX_EXTENT 3.0
-#define MIN_ALPHA (1.0 / 255.0)
 
 vec3 get_sh(uint p_splat, uint p_coefficient) {
 	uint base = p_splat * params.sh_stride;
@@ -146,9 +134,6 @@ void main() {
 		return;
 	}
 
-	uint output_index = params.output_offset + index;
-	sort_buffer.data[output_index] = vec2(CULLED_SORT_KEY, float(output_index));
-
 	Splat splat = splats.data[index];
 	float opacity = splat.position_opacity.w;
 	if (opacity <= MIN_ALPHA) {
@@ -157,9 +142,9 @@ void main() {
 
 	vec4 position = vec4(splat.position_opacity.xyz, 1.0);
 	vec3 view_position = vec3(dot(params.model_view[0], position), dot(params.model_view[1], position), dot(params.model_view[2], position));
-	vec4 clip = view.projection * vec4(view_position, 1.0);
+	vec4 clip = view.data.projection * vec4(view_position, 1.0);
 
-	if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w || any(greaterThan(abs(clip.xy), vec2(clip.w * CULL_MARGIN)))) {
+	if (view_position.z >= 0.0 || clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w) {
 		return;
 	}
 
@@ -171,13 +156,21 @@ void main() {
 	transform[1] *= splat.scale.y;
 	transform[2] *= splat.scale.z;
 
+	// Splats disappear once their center is behind the near plane, so fade them out when getting close.
+	float deviation = length(vec3(transform[0].z, transform[1].z, transform[2].z));
+	opacity *= smoothstep(0.0, 1.0, (-view_position.z - view.data.near_distance) / max(deviation * NEAR_FADE_DEVIATIONS, view.data.near_distance));
+	if (opacity <= MIN_ALPHA) {
+		return;
+	}
+
 	// Jacobian of the projection to pixels. Written in terms of the matrix rows so that it holds for
 	// orthogonal and off-center projections too.
-	vec3 row_x = vec3(view.projection[0][0], view.projection[1][0], view.projection[2][0]);
-	vec3 row_y = vec3(view.projection[0][1], view.projection[1][1], view.projection[2][1]);
-	vec3 row_w = vec3(view.projection[0][3], view.projection[1][3], view.projection[2][3]);
-	vec3 pixel_x = ((row_x - ndc.x * row_w) * (view.half_size.x / clip.w)) * transform;
-	vec3 pixel_y = ((row_y - ndc.y * row_w) * (view.half_size.y / clip.w)) * transform;
+	vec3 row_x = vec3(view.data.projection[0][0], view.data.projection[1][0], view.data.projection[2][0]);
+	vec3 row_y = vec3(view.data.projection[0][1], view.data.projection[1][1], view.data.projection[2][1]);
+	vec3 row_w = vec3(view.data.projection[0][3], view.data.projection[1][3], view.data.projection[2][3]);
+	vec2 shape_ndc = clamp(ndc.xy, vec2(-MAX_SHAPE_NDC), vec2(MAX_SHAPE_NDC));
+	vec3 pixel_x = ((row_x - shape_ndc.x * row_w) * (view.data.half_size.x / clip.w)) * transform;
+	vec3 pixel_y = ((row_y - shape_ndc.y * row_w) * (view.data.half_size.y / clip.w)) * transform;
 
 	// Screen-space covariance.
 	float a = dot(pixel_x, pixel_x) + PIXEL_VARIANCE;
@@ -194,17 +187,26 @@ void main() {
 		direction = normalize(a >= c ? vec2(major - c, b) : vec2(b, major - a));
 	}
 
-	// Cut the quad where the splat stops being visible.
-	float extent = min(MAX_EXTENT, sqrt(2.0 * log(opacity / MIN_ALPHA)));
+	vec2 center = (ndc.xy + 1.0) * view.data.half_size;
 
 	ProjectedSplat projected;
-	projected.center_extent = vec4(ndc, extent);
-	projected.axes.xy = direction * (sqrt(major) * extent) / view.half_size;
-	projected.axes.zw = vec2(-direction.y, direction.x) * (sqrt(minor) * extent) / view.half_size;
-	projected.color = vec4(evaluate_color(index, normalize(position.xyz - params.camera_position)), opacity);
-	projected_splats.data[output_index] = projected;
+	projected.center = center;
+	projected.major_axis = direction / sqrt(major);
+	projected.axis_ratio = sqrt(major / minor);
+	projected.distance = get_view_distance(view_position, view.data.projection);
 
-	// Ascending order draws the farthest splats first.
-	sort_buffer.data[output_index].x = view_position.z;
-	atomicAdd(draw_arguments.vertex_count, 6);
+	// The center can be outside of the screen, but some of the splat has to be inside.
+	SplatShape shape = get_splat_shape(projected, opacity);
+	if (any(greaterThan(abs(center - view.data.half_size), view.data.half_size + shape.bounds))) {
+		return;
+	}
+
+	vec3 color = evaluate_color(index, normalize(position.xyz - params.camera_position));
+	projected.color_rg = packHalf2x16(color.rg);
+	projected.color_ba = packHalf2x16(vec2(color.b, opacity));
+
+	uint output_index = atomicAdd(state.data.visible_count, 1);
+	projected_splats.data[output_index] = projected;
+	// Distances are positive, so their bits sort like the values.
+	sort_buffer.data[output_index] = uvec2(floatBitsToUint(projected.distance), output_index);
 }

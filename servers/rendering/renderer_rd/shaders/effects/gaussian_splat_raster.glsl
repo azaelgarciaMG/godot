@@ -1,71 +1,178 @@
-#[vertex]
+#[compute]
 
 #version 450
 
 #VERSION_DEFINES
 
-// Must match gaussian_splat_project.glsl.
-struct ProjectedSplat {
-	vec4 center_extent;
-	vec4 axes;
-	vec4 color;
-};
+// Draws the splats of one tile, from front to back. This stops as soon as all of its pixels are opaque
+// or behind the scene, which is usually long before the end of the list.
 
-layout(set = 0, binding = 0, std430) restrict readonly buffer ProjectedSplats {
+#include "gaussian_splat_inc.glsl"
+
+layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE, local_size_z = 1) in;
+
+#define INVOCATION_COUNT (TILE_SIZE * TILE_SIZE)
+#define BATCH_SIZE 128
+// Pixels count as opaque once this little of what is behind them would be visible.
+#define MAX_TRANSMITTANCE (1.0 / 128.0)
+// Pixels only go through the splats overlapping their part of the tile.
+#define SUBTILE_SIZE 8
+#define SUBTILES_PER_SIDE (TILE_SIZE / SUBTILE_SIZE)
+#define SUBTILE_COUNT (SUBTILES_PER_SIDE * SUBTILES_PER_SIDE)
+#define MASK_WORDS (BATCH_SIZE / 32)
+
+layout(set = 0, binding = 0, std430) restrict readonly buffer State {
+	SplatState data;
+}
+state;
+
+layout(set = 0, binding = 1, std430) restrict readonly buffer Offsets {
+	uint data[];
+}
+offsets;
+
+layout(set = 0, binding = 2, std430) restrict readonly buffer ProjectedSplats {
 	ProjectedSplat data[];
 }
 projected_splats;
 
-layout(set = 0, binding = 1, std430) restrict readonly buffer SortBuffer {
-	vec2 data[];
+layout(set = 0, binding = 3, std430) restrict readonly buffer Entries {
+	uint data[];
 }
-sort_buffer;
+entries;
 
-layout(location = 0) flat out vec4 color_interp;
-layout(location = 1) out vec2 offset_interp;
+layout(set = 0, binding = 4) uniform sampler2D scene_depth;
 
-const vec2 corners[6] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+layout(rgba16f, set = 0, binding = 5) uniform restrict writeonly image2D dest_color;
+
+layout(set = 0, binding = 6, std140) uniform View {
+	SplatView data;
+}
+view;
+
+layout(push_constant, std430) uniform Params {
+	uvec2 bin_grid;
+	uint bin_size; // In pixels.
+	uint entry_capacity;
+	ivec2 screen_size;
+	uint pad[2];
+}
+params;
+
+shared ProjectedSplat batch[BATCH_SIZE];
+shared uint batch_masks[SUBTILE_COUNT * MASK_WORDS]; // Splats of the batch that overlap each subtile.
+shared uint unfinished;
 
 void main() {
-	// All quads go in a single instance, as primitives are guaranteed to blend in order.
-	uint order = uint(gl_VertexIndex) / 6;
-	vec2 corner = corners[uint(gl_VertexIndex) % 6];
+	uint local_index = gl_LocalInvocationIndex;
+	// Consecutive invocations usually run in lockstep, so they are kept within the same subtile.
+	uint subtile = local_index / (SUBTILE_SIZE * SUBTILE_SIZE);
+	uint subtile_pixel = local_index % (SUBTILE_SIZE * SUBTILE_SIZE);
+	uvec2 local_position = uvec2(subtile % SUBTILES_PER_SIDE, subtile / SUBTILES_PER_SIDE) * SUBTILE_SIZE + uvec2(subtile_pixel % SUBTILE_SIZE, subtile_pixel / SUBTILE_SIZE);
+	ivec2 pixel = ivec2(gl_WorkGroupID.xy * TILE_SIZE + local_position);
+	vec2 position = vec2(pixel) + 0.5;
+	vec2 tile_center = (vec2(gl_WorkGroupID.xy) + 0.5) * float(TILE_SIZE);
 
-	ProjectedSplat splat = projected_splats.data[uint(sort_buffer.data[order].y)];
+	uvec2 bin_position = gl_WorkGroupID.xy * TILE_SIZE / params.bin_size;
+	uint bin = bin_position.y * params.bin_grid.x + bin_position.x;
+	uint chunk_count = state.data.chunk_count;
+	uint first = min(offsets.data[bin * chunk_count], params.entry_capacity);
+	uint last = min(offsets.data[(bin + 1) * chunk_count], params.entry_capacity);
 
-	color_interp = splat.color;
-	offset_interp = corner * splat.center_extent.w;
-	gl_Position = vec4(splat.center_extent.xy + corner.x * splat.axes.xy + corner.y * splat.axes.zw, splat.center_extent.z, 1.0);
-}
-
-#[fragment]
-
-#version 450
-
-#VERSION_DEFINES
-
-layout(location = 0) flat in vec4 color_interp;
-layout(location = 1) in vec2 offset_interp;
-
-#ifdef USE_DEPTH_TEXTURE
-layout(set = 1, binding = 0) uniform sampler2D scene_depth;
-#endif
-
-layout(location = 0) out vec4 frag_color;
-
-void main() {
-#ifdef USE_DEPTH_TEXTURE
-	// Depth is reversed, larger values are closer.
-	if (gl_FragCoord.z < texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r) {
-		discard;
+	bool on_screen = all(lessThan(pixel, params.screen_size));
+	bool finished = !on_screen;
+	float scene_distance = 1e30;
+	if (on_screen) {
+		float depth = texelFetch(scene_depth, pixel, 0).r;
+		// Depth is reversed, so zero is the far plane.
+		if (depth > 0.0) {
+			vec4 view_position = view.data.inv_projection * vec4(position / view.data.half_size - 1.0, depth, 1.0);
+			scene_distance = get_view_distance(view_position.xyz / view_position.w, view.data.projection);
+		}
 	}
-#endif
+	vec3 color = vec3(0.0);
+	float transmittance = 1.0;
 
-	float alpha = color_interp.a * exp(-0.5 * dot(offset_interp, offset_interp));
-	if (alpha < 1.0 / 255.0) {
-		discard;
+	for (uint batch_first = first; batch_first < last; batch_first += BATCH_SIZE) {
+		for (uint i = local_index; i < SUBTILE_COUNT * MASK_WORDS; i += INVOCATION_COUNT) {
+			batch_masks[i] = 0;
+		}
+		if (local_index == 0) {
+			unfinished = 0;
+		}
+		memoryBarrierShared();
+		barrier();
+
+		if (local_index < BATCH_SIZE && batch_first + local_index < last) {
+			ProjectedSplat splat = projected_splats.data[entries.data[batch_first + local_index]];
+			SplatShape shape = get_splat_shape(splat, unpackHalf2x16(splat.color_ba).y);
+			if (splat_overlaps_square(shape, tile_center - splat.center, float(TILE_SIZE) * 0.5)) {
+				batch[local_index] = splat;
+				for (uint i = 0; i < SUBTILE_COUNT; i++) {
+					vec2 subtile_center = (vec2(gl_WorkGroupID.xy * SUBTILES_PER_SIDE + uvec2(i % SUBTILES_PER_SIDE, i / SUBTILES_PER_SIDE)) + 0.5) * float(SUBTILE_SIZE);
+					if (splat_overlaps_square(shape, subtile_center - splat.center, float(SUBTILE_SIZE) * 0.5)) {
+						atomicOr(batch_masks[i * MASK_WORDS + local_index / 32], 1u << (local_index % 32));
+					}
+				}
+			}
+		}
+		memoryBarrierShared();
+		barrier();
+
+		for (uint i = 0; i < MASK_WORDS && !finished; i++) {
+			uint mask = batch_masks[subtile * MASK_WORDS + i];
+			while (mask != 0) {
+				uint index = i * 32 + findLSB(mask);
+				mask &= mask - 1;
+
+				// All of the following splats are behind the scene too.
+				if (batch[index].distance > scene_distance) {
+					finished = true;
+					break;
+				}
+
+				vec2 offset = position - batch[index].center;
+				vec2 major_axis = batch[index].major_axis;
+				vec2 deviation = vec2(dot(offset, major_axis), dot(offset, vec2(-major_axis.y, major_axis.x)) * batch[index].axis_ratio);
+				float distance_squared = dot(deviation, deviation);
+				if (distance_squared > MAX_EXTENT * MAX_EXTENT) {
+					continue;
+				}
+
+				vec2 color_ba = unpackHalf2x16(batch[index].color_ba);
+				float alpha = color_ba.y * exp(-0.5 * distance_squared);
+				if (alpha < MIN_ALPHA) {
+					continue;
+				}
+
+				// Blended in the sRGB-encoded space splats are trained in.
+				color += vec3(unpackHalf2x16(batch[index].color_rg), color_ba.x) * (alpha * transmittance);
+				transmittance *= 1.0 - alpha;
+				if (transmittance < MAX_TRANSMITTANCE) {
+					// Fill in for the splats that are skipped, assuming that they have the same color.
+					color /= 1.0 - transmittance;
+					transmittance = 0.0;
+					finished = true;
+					break;
+				}
+			}
+		}
+
+		if (!finished) {
+			atomicOr(unfinished, 1);
+		}
+		memoryBarrierShared();
+		barrier();
+
+		bool stop = unfinished == 0;
+		// Everyone has to read this before it's reset.
+		barrier();
+		if (stop) {
+			break;
+		}
 	}
 
-	// Blended with premultiplied alpha, in the sRGB-encoded space splats are trained in.
-	frag_color = vec4(color_interp.rgb * alpha, alpha);
+	if (on_screen) {
+		imageStore(dest_color, pixel, vec4(color, 1.0 - transmittance));
+	}
 }
