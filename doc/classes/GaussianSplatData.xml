@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GaussianSplatData" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Contains the splats displayed by a [GaussianSplat3D].
+	</brief_description>
+	<description>
+		Contains a 3D Gaussian splat cloud, for use in a [GaussianSplat3D] node. This resource is created by importing a Gaussian splat PLY file, see [ResourceImporterGaussianSplat].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_aabb" qualifiers="const">
+			<return type="AABB" />
+			<description>
+				Returns the smallest [AABB] enclosing all splats.
+			</description>
+		</method>
+		<method name="get_sh_degree" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the degree of the spherical harmonics used for view-dependent colors, between [code]0[/code] (colors don't depend on the view) and [code]3[/code].
+			</description>
+		</method>
+		<method name="get_splat_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of splats.
+			</description>
+		</method>
+	</methods>
+</class>

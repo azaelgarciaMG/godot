@@ -30,6 +30,8 @@
 
 #include "renderer_compositor.h"
 
+#include "servers/rendering/storage/gaussian_splat_storage.h"
+
 #ifndef XR_DISABLED
 #include "core/config/project_settings.h"
 #include "servers/xr/xr_server.h"
@@ -42,6 +44,11 @@ bool RendererCompositor::low_end = false;
 
 RendererCompositor *RendererCompositor::create() {
 	return _create_func();
+}
+
+RendererGaussianSplatStorage *RendererCompositor::get_gaussian_splat_storage() {
+	static RendererGaussianSplatStorage unsupported;
+	return &unsupported;
 }
 
 bool RendererCompositor::is_xr_enabled() const {

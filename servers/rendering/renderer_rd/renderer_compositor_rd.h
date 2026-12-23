@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/renderer_canvas_render_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/blit.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -54,6 +55,7 @@ protected:
 	RendererSceneRenderRD *scene = nullptr;
 
 	RendererRD::Fog *fog = nullptr;
+	RendererRD::GaussianSplatStorage *gaussian_splat_storage = nullptr;
 	RendererRD::LightStorage *light_storage = nullptr;
 	RendererRD::MaterialStorage *material_storage = nullptr;
 	RendererRD::MeshStorage *mesh_storage = nullptr;
@@ -129,6 +131,7 @@ public:
 		return scene->get_gi();
 	}
 	virtual RendererFog *get_fog() override { return fog; }
+	virtual RendererGaussianSplatStorage *get_gaussian_splat_storage() override { return gaussian_splat_storage; }
 	virtual RendererCanvasRender *get_canvas() override { return canvas; }
 	virtual RendererSceneRender *get_scene() override { return scene; }
 

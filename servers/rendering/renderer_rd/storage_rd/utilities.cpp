@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
+#include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
@@ -82,6 +83,9 @@ RSE::InstanceType Utilities::get_base_type(RID p_rid) const {
 	if (RendererRD::Fog::get_singleton()->owns_fog_volume(p_rid)) {
 		return RSE::INSTANCE_FOG_VOLUME;
 	}
+	if (RendererRD::GaussianSplatStorage::get_singleton()->owns_gaussian_splat(p_rid)) {
+		return RSE::INSTANCE_GAUSSIAN_SPLAT;
+	}
 	if (owns_visibility_notifier(p_rid)) {
 		return RSE::INSTANCE_VISIBLITY_NOTIFIER;
 	}
@@ -105,6 +109,9 @@ bool Utilities::free(RID p_rid) {
 		return true;
 	} else if (RendererRD::Fog::get_singleton()->owns_fog_volume(p_rid)) {
 		RendererRD::Fog::get_singleton()->fog_volume_free(p_rid);
+		return true;
+	} else if (RendererRD::GaussianSplatStorage::get_singleton()->owns_gaussian_splat(p_rid)) {
+		RendererRD::GaussianSplatStorage::get_singleton()->gaussian_splat_free(p_rid);
 		return true;
 	} else if (owns_visibility_notifier(p_rid)) {
 		visibility_notifier_free(p_rid);
@@ -151,6 +158,9 @@ void Utilities::base_update_dependency(RID p_base, DependencyTracker *p_instance
 		p_instance->update_dependency(dependency);
 	} else if (Fog::get_singleton()->owns_fog_volume(p_base)) {
 		Dependency *dependency = Fog::get_singleton()->fog_volume_get_dependency(p_base);
+		p_instance->update_dependency(dependency);
+	} else if (GaussianSplatStorage::get_singleton()->owns_gaussian_splat(p_base)) {
+		Dependency *dependency = GaussianSplatStorage::get_singleton()->gaussian_splat_get_dependency(p_base);
 		p_instance->update_dependency(dependency);
 	} else if (owns_visibility_notifier(p_base)) {
 		VisibilityNotifier *vn = get_visibility_notifier(p_base);

@@ -176,6 +176,7 @@ void RendererCompositorRD::finalize() {
 	memdelete(scene);
 	memdelete(canvas);
 	memdelete(fog);
+	memdelete(gaussian_splat_storage);
 	memdelete(particles_storage);
 	memdelete(light_storage);
 	memdelete(mesh_storage);
@@ -368,6 +369,7 @@ RendererCompositorRD::RendererCompositorRD() {
 	light_storage = memnew(RendererRD::LightStorage);
 	particles_storage = memnew(RendererRD::ParticlesStorage);
 	fog = memnew(RendererRD::Fog);
+	gaussian_splat_storage = memnew(RendererRD::GaussianSplatStorage);
 	canvas = memnew(RendererCanvasRenderRD());
 	texture_storage->_tex_blit_shader_initialize();
 

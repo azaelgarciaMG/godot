@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ResourceImporterGaussianSplat" inherits="ResourceImporter" api_type="editor" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Imports Gaussian splats from a PLY file.
+	</brief_description>
+	<description>
+		Imports a PLY file containing 3D Gaussian splats as a [GaussianSplatData] resource, which can be displayed with a [GaussianSplat3D] node. Only binary little-endian files using the layout of the original 3D Gaussian splatting implementation are supported. PLY files containing regular meshes or point clouds can't be imported.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="flip_y_z" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], rotates the splats by 180 degrees around the X axis. Most captures have their Y axis pointing down, and appear upside down otherwise.
+		</member>
+		<member name="max_sh_degree" type="int" setter="" getter="" default="3">
+			The maximum degree of the spherical harmonics used for view-dependent colors. Lower values use less memory, but make reflective surfaces look flatter. With [code]0[/code], colors don't depend on the view. Per splat, colors take 96 bytes at degree 3, 56 bytes at degree 2, 24 bytes at degree 1 and 8 bytes at degree 0.
+		</member>
+	</members>
+</class>

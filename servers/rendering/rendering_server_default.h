@@ -698,6 +698,18 @@ public:
 	FUNC2(fog_volume_set_size, RID, const Vector3 &)
 	FUNC2(fog_volume_set_material, RID, RID)
 
+	/* GAUSSIAN SPLAT */
+
+#undef ServerName
+#undef server_name
+
+#define ServerName RendererGaussianSplatStorage
+#define server_name RSG::gaussian_splat_storage
+
+	FUNCRIDSPLIT(gaussian_splat)
+
+	FUNC6(gaussian_splat_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const AABB &)
+
 	/* VISIBILITY_NOTIFIER */
 
 #undef ServerName

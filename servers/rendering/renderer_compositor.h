@@ -38,6 +38,7 @@ class RendererCanvasRender;
 class RendererSceneRender;
 
 class RendererFog;
+class RendererGaussianSplatStorage;
 class RendererGI;
 class RendererLightStorage;
 class RendererMaterialStorage;
@@ -73,6 +74,7 @@ public:
 	virtual RendererParticlesStorage *get_particles_storage() = 0;
 	virtual RendererTextureStorage *get_texture_storage() = 0;
 	virtual RendererUtilities *get_utilities() = 0;
+	virtual RendererGaussianSplatStorage *get_gaussian_splat_storage(); // Does nothing unless overridden.
 
 	virtual void set_boot_image_with_stretch(const Ref<Image> &p_image, const Color &p_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter = true) = 0;
 

@@ -1,0 +1,131 @@
+/**************************************************************************/
+/*  gaussian_splat_storage.cpp                                            */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "gaussian_splat_storage.h"
+
+#include "servers/rendering/rendering_device.h"
+
+using namespace RendererRD;
+
+RID GaussianSplatStorage::gaussian_splat_allocate() {
+	return gaussian_splat_owner.allocate_rid();
+}
+
+void GaussianSplatStorage::gaussian_splat_initialize(RID p_rid) {
+	gaussian_splat_owner.initialize_rid(p_rid, GaussianSplat());
+}
+
+void GaussianSplatStorage::gaussian_splat_free(RID p_rid) {
+	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_rid);
+	ERR_FAIL_NULL(gaussian_splat);
+
+	_clear_data(gaussian_splat);
+	gaussian_splat->dependency.deleted_notify(p_rid);
+	gaussian_splat_owner.free(p_rid);
+}
+
+void GaussianSplatStorage::_clear_data(GaussianSplat *p_gaussian_splat) {
+	if (p_gaussian_splat->splat_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_gaussian_splat->splat_buffer);
+		p_gaussian_splat->splat_buffer = RID();
+	}
+	if (p_gaussian_splat->sh_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_gaussian_splat->sh_buffer);
+		p_gaussian_splat->sh_buffer = RID();
+	}
+	p_gaussian_splat->count = 0;
+	p_gaussian_splat->sh_degree = 0;
+	p_gaussian_splat->aabb = AABB();
+}
+
+void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb) {
+	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
+	ERR_FAIL_NULL(gaussian_splat);
+	ERR_FAIL_COND(p_count < 0);
+	ERR_FAIL_COND(p_sh_degree < 0 || p_sh_degree > MAX_SH_DEGREE);
+
+	const uint64_t splats_size = uint64_t(p_count) * sizeof(PackedSplat);
+	const uint64_t sh_size = uint64_t(p_count) * get_sh_stride(p_sh_degree);
+	ERR_FAIL_COND_MSG(uint64_t(p_splats.size()) != splats_size, vformat("Expected %d bytes of splat data, got %d.", splats_size, p_splats.size()));
+	ERR_FAIL_COND_MSG(uint64_t(p_sh.size()) != sh_size, vformat("Expected %d bytes of spherical harmonics data, got %d.", sh_size, p_sh.size()));
+	ERR_FAIL_COND_MSG(splats_size > UINT32_MAX || sh_size > UINT32_MAX, "Too many Gaussian splats for a single resource.");
+
+	_clear_data(gaussian_splat);
+
+	if (p_count > 0) {
+		gaussian_splat->splat_buffer = RD::get_singleton()->storage_buffer_create(splats_size, p_splats);
+		gaussian_splat->sh_buffer = RD::get_singleton()->storage_buffer_create(sh_size, p_sh);
+		if (gaussian_splat->splat_buffer.is_null() || gaussian_splat->sh_buffer.is_null()) {
+			_clear_data(gaussian_splat);
+			ERR_FAIL_MSG("Unable to allocate video memory for Gaussian splats.");
+		}
+		gaussian_splat->count = p_count;
+		gaussian_splat->sh_degree = p_sh_degree;
+		gaussian_splat->aabb = p_aabb;
+	}
+
+	gaussian_splat->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+AABB GaussianSplatStorage::gaussian_splat_get_aabb(RID p_gaussian_splat) const {
+	const GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
+	ERR_FAIL_NULL_V(gaussian_splat, AABB());
+	return gaussian_splat->aabb;
+}
+
+Dependency *GaussianSplatStorage::gaussian_splat_get_dependency(RID p_gaussian_splat) const {
+	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
+	ERR_FAIL_NULL_V(gaussian_splat, nullptr);
+	return &gaussian_splat->dependency;
+}
+
+RID GaussianSplatStorage::gaussian_splat_instance_create(RID p_gaussian_splat) {
+	Instance instance;
+	instance.gaussian_splat = p_gaussian_splat;
+	return instance_owner.make_rid(instance);
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_free(RID p_instance) {
+	instance_owner.free(p_instance);
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->transform = p_transform;
+}
+
+GaussianSplatStorage::GaussianSplatStorage() {
+	singleton = this;
+}
+
+GaussianSplatStorage::~GaussianSplatStorage() {
+	singleton = nullptr;
+}

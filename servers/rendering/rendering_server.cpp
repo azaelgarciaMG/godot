@@ -2835,6 +2835,11 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::FOG_VOLUME_SHAPE_WORLD);
 	BIND_ENUM_CONSTANT(RSE::FOG_VOLUME_SHAPE_MAX);
 
+	/* GAUSSIAN SPLATS */
+
+	ClassDB::bind_method(D_METHOD("gaussian_splat_create"), &RenderingServer::gaussian_splat_create);
+	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb"), &RenderingServer::gaussian_splat_set_data);
+
 	/* VISIBILITY NOTIFIER */
 
 	ClassDB::bind_method(D_METHOD("visibility_notifier_create"), &RenderingServer::visibility_notifier_create);
@@ -3275,6 +3280,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::INSTANCE_OCCLUDER);
 	BIND_ENUM_CONSTANT(RSE::INSTANCE_VISIBLITY_NOTIFIER);
 	BIND_ENUM_CONSTANT(RSE::INSTANCE_FOG_VOLUME);
+	BIND_ENUM_CONSTANT(RSE::INSTANCE_GAUSSIAN_SPLAT);
 	BIND_ENUM_CONSTANT(RSE::INSTANCE_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::INSTANCE_GEOMETRY_MASK);

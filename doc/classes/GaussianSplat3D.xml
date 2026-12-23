@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GaussianSplat3D" inherits="VisualInstance3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Displays a scene captured with 3D Gaussian splatting.
+	</brief_description>
+	<description>
+		Displays a [GaussianSplatData] resource, which is usually imported from a PLY file. Gaussian splats represent a captured scene as a large number of soft, semi-transparent ellipsoids with view-dependent colors.
+		Splats are hidden behind opaque geometry, and are drawn before transparent materials. Overlapping [GaussianSplat3D] nodes are sorted correctly with each other.
+		[b]Note:[/b] Gaussian splats are only visible in the Forward+ renderer.
+		[b]Note:[/b] The lighting of the capture is part of its colors. Gaussian splats aren't affected by lights, shadows and fog in the scene, and don't cast shadows. They also don't appear in reflection probes and in viewports with multiple views, such as when using XR.
+		[b]Note:[/b] Transparent materials are always drawn over Gaussian splats, even when they are behind them.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="splats" type="GaussianSplatData" setter="set_splats" getter="get_splats">
+			The splats to display.
+		</member>
+	</members>
+</class>
