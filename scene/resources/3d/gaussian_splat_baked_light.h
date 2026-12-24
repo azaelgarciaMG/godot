@@ -39,6 +39,7 @@ class GaussianSplatBakedLight : public Resource {
 	Transform3D transform;
 	Vector3i size;
 	Vector<uint8_t> data;
+	Vector<uint8_t> normals;
 	uint32_t splats_hash = 0;
 
 	void _set_grid(const Dictionary &p_grid);
@@ -49,11 +50,13 @@ protected:
 
 public:
 	// The transform is from the unit cube to the node. See RendererGaussianSplatStorage for the layout of the
-	// data. The hash is the one of the splats that light was baked for.
-	Error set_grid(const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, uint32_t p_splats_hash);
+	// data. Normals are optional, there is one for each splat as packed by pack_normal(). The hash is the one of
+	// the splats that light was baked for.
+	Error set_grid(const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals, uint32_t p_splats_hash);
 	Transform3D get_grid_transform() const { return transform; }
 	Vector3i get_grid_size() const { return size; }
 	const Vector<uint8_t> &get_grid_data() const { return data; }
+	const Vector<uint8_t> &get_normals() const { return normals; }
 	uint32_t get_splats_hash() const { return splats_hash; }
 
 	bool is_made_for(const Ref<GaussianSplatData> &p_splats) const;

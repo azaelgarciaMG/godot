@@ -58,6 +58,14 @@ layout(set = 1, binding = 1, std430) restrict readonly buffer SphericalHarmonics
 }
 spherical_harmonics;
 
+#ifdef USE_BAKED_NORMALS
+// See GaussianSplatBakedLight. Only has a dummy value if they aren't used.
+layout(set = 1, binding = 2, std430) restrict readonly buffer BakedNormals {
+	uint data[];
+}
+baked_normals;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
 	vec3 camera_position; // In the space of the splat cloud.
@@ -65,7 +73,7 @@ layout(push_constant, std430) uniform Params {
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
-	uint pad;
+	bool use_baked_normals;
 	vec3 captured_light; // Only without lighting, which applies it for each pixel.
 	float pad2;
 }
@@ -259,6 +267,18 @@ void main() {
 
 	SplatSurface surface;
 	surface.slope = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
+#ifdef USE_BAKED_NORMALS
+	uint baked_normal = params.use_baked_normals ? baked_normals.data[index] : 0;
+	surface.normal = 0;
+	if (baked_normal != 0) {
+		vec3 normal = unpack_normal(baked_normal);
+		normal = normalize(vec3(dot(params.model_view[0].xyz, normal), dot(params.model_view[1].xyz, normal), dot(params.model_view[2].xyz, normal)));
+		// Normals of thin objects can be those of the other side, so mirror what faces away from the camera.
+		vec3 away = orthogonal ? vec3(0.0, 0.0, -1.0) : view_position / view_distance;
+		normal -= 2.0 * max(dot(normal, away), 0.0) * away;
+		surface.normal = pack_normal(normal);
+	}
+#endif
 	splat_surfaces.data[output_index] = surface;
 #endif
 	// Distances are positive, so their bits sort like the values.

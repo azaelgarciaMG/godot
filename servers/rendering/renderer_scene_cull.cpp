@@ -804,7 +804,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				gaussian_splat->instance = RSG::gaussian_splat_storage->gaussian_splat_instance_create(p_base);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_layer_mask(gaussian_splat->instance, instance->layer_mask);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading);
-				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light_transform, instance->splat_baked_light_size, instance->splat_baked_light);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light_transform, instance->splat_baked_light_size, instance->splat_baked_light, instance->splat_normals);
 				instance->base_data = gaussian_splat;
 			} break;
 			case RSE::INSTANCE_VISIBLITY_NOTIFIER: {
@@ -1582,17 +1582,18 @@ void RendererSceneCull::instance_set_gaussian_splat_lighting(RID p_instance, con
 	}
 }
 
-void RendererSceneCull::instance_set_gaussian_splat_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data) {
+void RendererSceneCull::instance_set_gaussian_splat_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
 	instance->splat_baked_light_transform = p_transform;
 	instance->splat_baked_light_size = p_size;
 	instance->splat_baked_light = p_data;
+	instance->splat_normals = p_normals;
 
 	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
 		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
-		RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light_transform, instance->splat_baked_light_size, instance->splat_baked_light);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light_transform, instance->splat_baked_light_size, instance->splat_baked_light, instance->splat_normals);
 	}
 }
 

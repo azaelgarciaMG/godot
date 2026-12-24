@@ -41,6 +41,7 @@
 #define RB_SCOPE_GAUSSIAN_SPLATS SNAME("gaussian_splats")
 #define RB_TEX_GAUSSIAN_SPLAT_SURFACE SNAME("surface")
 #define RB_TEX_GAUSSIAN_SPLAT_NORMALS SNAME("normals")
+#define RB_TEX_GAUSSIAN_SPLAT_BAKED_NORMALS SNAME("baked_normals")
 
 namespace RendererRD {
 
@@ -49,13 +50,14 @@ namespace RendererRD {
 // Splats are drawn in compute rather than as blended quads. Captures commonly have hundreds of them on
 // top of each other, and going from front to back allows to skip everything behind an opaque surface:
 // - The splats of all clouds are projected, keeping only visible ones.
-// - Visible splats are sorted by depth.
+// - Visible splats are sorted by their distance to the camera.
 // - They are listed in each of the screen bins they overlap, in order.
 // - Each tile goes through the list of its bin until all of its pixels are opaque.
 // - The result is lit by the scene if needed, and blended over it.
 //
 // Baked light and lights in the scene work on the average distance of the splats covering each pixel, and are
-// skipped entirely when none of them matters. Splats don't have normals, so they are estimated from it.
+// skipped entirely when none of them matters. The normals of splats are baked too if there is a mesh of the
+// capture, and are estimated from the distance otherwise.
 class GaussianSplats {
 	// Projection dispatches one thread per splat in groups of 256, up to the guaranteed limit of
 	// 65535 groups.
@@ -111,6 +113,7 @@ class GaussianSplats {
 	enum LightingMode {
 		LIGHTING_MODE_DISABLED,
 		LIGHTING_MODE_ENABLED,
+		LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS,
 		LIGHTING_MODE_MAX,
 	};
 
@@ -141,7 +144,7 @@ class GaussianSplats {
 		uint32_t baked_light; // Index of the grid plus 1, or 0 if there is none.
 		float surface_shading;
 		float captured_light[3];
-		float pad;
+		uint32_t use_baked_normals;
 	};
 
 	struct BakedLightGrid {
@@ -159,6 +162,7 @@ class GaussianSplats {
 
 	struct SplatSurface {
 		uint32_t slope;
+		uint32_t normal; // Only there with baked normals.
 	};
 
 	struct ProjectPushConstant {
@@ -168,7 +172,7 @@ class GaussianSplats {
 		uint32_t sh_degree;
 		uint32_t sh_stride;
 		uint32_t lighting_index;
-		uint32_t pad;
+		uint32_t use_baked_normals;
 		float captured_light[3];
 		float pad2;
 	};
@@ -278,9 +282,10 @@ class GaussianSplats {
 	static BinPushConstant _get_bin_push_constant(const Ref<ViewBuffers> &p_buffers, uint32_t p_level);
 	void _sort(const Ref<ViewBuffers> &p_buffers, uint32_t p_max_count);
 	void _bin(const Ref<ViewBuffers> &p_buffers);
-	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, const Size2i &p_size);
-	// Lights the splats if there is a surface. Without a texture of normals, the result are the normals.
-	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, const Vector<RID> &p_baked_light_textures, RID p_dest_framebuffer);
+	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, RID p_dest_normals, const Size2i &p_size);
+	// Lights the splats if there is a surface. Without a texture of estimated normals, the
+	// result are those normals.
+	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, RID p_source_baked_normals, const Vector<RID> &p_baked_light_textures, RID p_dest_framebuffer);
 
 public:
 	// The resolved framebuffer is optional, and gets the same result as the destination.

@@ -106,6 +106,49 @@ TEST_CASE("[SceneTree][GaussianSplatting] Trace rays through splats") {
 	CHECK(tracer.get_transmittance(Vector3(0, 5, 0), right, 0.0, 100.0) == doctest::Approx(1.0));
 }
 
+// Two triangles, facing where the normal says.
+static Vector<Vector3> create_quad(const Vector3 &p_center, const Vector3 &p_normal, const Vector3 &p_half_width) {
+	const Vector3 half_height = p_normal.cross(p_half_width);
+	const Vector3 corners[4] = { p_center - p_half_width - half_height, p_center + p_half_width - half_height, p_center + p_half_width + half_height, p_center - p_half_width + half_height };
+	return { corners[0], corners[2], corners[1], corners[0], corners[3], corners[2] };
+}
+
+static Vector3 get_normal(const Ref<GaussianSplatBakedLight> &p_baked_light, int p_splat) {
+	const uint32_t packed = reinterpret_cast<const uint32_t *>(p_baked_light->get_normals().ptr())[p_splat];
+	return packed == 0 ? Vector3() : Vector3::octahedron_decode(Vector2(packed & 0xFFFF, packed >> 16) / 65535.0);
+}
+
+TEST_CASE("[SceneTree][GaussianSplatting] Find the surface of splats") {
+	// The top and the side of an edge at the origin.
+	const Vector3 up(0, 1, 0);
+	const Vector3 right(1, 0, 0);
+	const AABB bounds(Vector3(-2, -2, -2), Vector3(4, 4, 4));
+	GaussianSplatSurfaces surfaces;
+	surfaces.add_triangles(create_quad(Vector3(-1, 0, 0), up, Vector3(1, 0, 0)), bounds);
+	surfaces.add_triangles(create_quad(Vector3(0, -1, 0), right, Vector3(0, 1, 0)), bounds);
+	surfaces.add_triangles(create_quad(Vector3(50, 0, 0), up, Vector3(1, 0, 0)), bounds);
+	CHECK(surfaces.get_triangle_count() == 4);
+
+	const Basis horizontal = Basis::from_scale(Vector3(0.05, 0.002, 0.05));
+	const Basis vertical = Basis::from_scale(Vector3(0.002, 0.05, 0.05));
+	const Basis round = Basis::from_scale(Vector3(0.02, 0.02, 0.02));
+	CHECK(surfaces.find_normal(Vector3(-0.5, 0.01, 0), horizontal).is_equal_approx(up));
+	CHECK(surfaces.find_normal(Vector3(0.01, -0.5, 0), vertical).is_equal_approx(right));
+	// Too far away.
+	CHECK(surfaces.find_normal(Vector3(-0.5, 0.14, 0), round).is_equal_approx(up));
+	CHECK(surfaces.find_normal(Vector3(-0.5, 0.16, 0), round) == Vector3());
+	// Next to the edge, the closest side isn't always the right one.
+	CHECK(surfaces.find_normal(Vector3(-0.01, -0.005, 0), horizontal).is_equal_approx(up));
+	CHECK(surfaces.find_normal(Vector3(-0.005, -0.01, 0), horizontal).is_equal_approx(up));
+	CHECK(surfaces.find_normal(Vector3(-0.01, -0.005, 0), vertical).is_equal_approx(right));
+	CHECK(surfaces.find_normal(Vector3(-0.005, -0.01, 0), round).is_equal_approx(right));
+
+	// Smoothing keeps edges.
+	for (uint32_t i = 0; i < surfaces.get_triangle_count(); i++) {
+		CHECK(surfaces.get_smooth_normal(i).is_equal_approx(i < 2 ? up : right));
+	}
+}
+
 TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 	Node3D *root = memnew(Node3D);
 	SceneTree::get_singleton()->get_root()->add_child(root);
@@ -254,6 +297,49 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 			largest_difference = MAX(largest_difference, Math::abs(light_here * 2.0f / (light_before + light_after) - 1.0f));
 		}
 		CHECK(largest_difference < 0.1);
+	}
+
+	SUBCASE("Normals") {
+		// Tilted, so that the transform of the node matters.
+		splats->set_transform(Transform3D(Basis(Vector3(0, 0, 1), 0.5).scaled(Vector3(1.0, 2.0, 1.0)), Vector3(5, 0, 0)));
+		light->set_position(Vector3(5, 4, 0));
+		const Transform3D transform = splats->get_global_transform();
+		Ref<GaussianSplatBakedLight> baked_light = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked_light.is_valid());
+		CHECK_MESSAGE(baked_light->get_normals().is_empty(), "There is no mesh.");
+
+		// Doesn't reach all of the splats.
+		const Vector3 normal = transform.basis.xform(Vector3(1, 0, 0)).cross(Vector3(0, 0, -1)).normalized();
+		Ref<ArrayMesh> mesh;
+		mesh.instantiate();
+		const auto set_quad = [&](const Vector3 &p_half_width) {
+			Array arrays;
+			arrays.resize(Mesh::ARRAY_MAX);
+			arrays[Mesh::ARRAY_VERTEX] = create_quad(Vector3(), normal, p_half_width);
+			mesh->clear_surfaces();
+			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+		};
+		set_quad(Vector3(0, 0, 0.5));
+		MeshInstance3D *mesh_instance = memnew(MeshInstance3D);
+		mesh_instance->set_mesh(mesh);
+		add_child(mesh_instance, Vector3(5, 0, 0));
+		GaussianSplatLightBaker small_baker;
+		baked_light = small_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked_light.is_valid());
+		CHECK_MESSAGE(baked_light->get_normals().is_empty(), "The mesh is too small.");
+
+		set_quad(Vector3(0, 0, 5));
+		GaussianSplatLightBaker large_baker;
+		baked_light = large_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked_light.is_valid());
+		const int splat_count = splats->get_splats()->get_splat_count();
+		REQUIRE(baked_light->get_normals().size() == splat_count * int(sizeof(uint32_t)));
+		for (int i = 0; i < splat_count; i += splat_count / 5) {
+			CHECK(transform.basis.xform(get_normal(baked_light, i)).normalized().dot(normal) > 0.9999);
+		}
+
+		const Ref<GaussianSplatBakedLight> copy = baked_light->duplicate();
+		CHECK(copy->get_normals() == baked_light->get_normals());
 	}
 
 	SUBCASE("Shadows of splats") {

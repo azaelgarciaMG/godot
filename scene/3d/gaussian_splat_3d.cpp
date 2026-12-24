@@ -108,7 +108,7 @@ float GaussianSplat3D::get_surface_shading() const {
 
 void GaussianSplat3D::_update_baked_light() {
 	const bool use = baked_light.is_valid() && baked_light->is_made_for(splats);
-	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), use ? baked_light->get_grid_transform() : Transform3D(), use ? baked_light->get_grid_size() : Vector3i(), use ? baked_light->get_grid_data() : Vector<uint8_t>());
+	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), use ? baked_light->get_grid_transform() : Transform3D(), use ? baked_light->get_grid_size() : Vector3i(), use ? baked_light->get_grid_data() : Vector<uint8_t>(), use ? baked_light->get_normals() : Vector<uint8_t>());
 	update_configuration_warnings();
 }
 

@@ -33,13 +33,15 @@
 #include "core/object/class_db.h"
 #include "servers/rendering/storage/gaussian_splat_storage.h"
 
-Error GaussianSplatBakedLight::set_grid(const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, uint32_t p_splats_hash) {
+Error GaussianSplatBakedLight::set_grid(const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals, uint32_t p_splats_hash) {
 	ERR_FAIL_COND_V(p_size.x < 0 || p_size.y < 0 || p_size.z < 0, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(uint64_t(p_data.size()) != RendererGaussianSplatStorage::get_baked_light_size(p_size), ERR_INVALID_DATA);
+	ERR_FAIL_COND_V(p_normals.size() % sizeof(uint32_t) != 0, ERR_INVALID_DATA);
 
 	transform = p_transform;
 	size = p_size;
 	data = p_data;
+	normals = p_normals;
 	splats_hash = p_splats_hash;
 	emit_changed();
 	return OK;
@@ -47,12 +49,12 @@ Error GaussianSplatBakedLight::set_grid(const Transform3D &p_transform, const Ve
 
 void GaussianSplatBakedLight::_set_grid(const Dictionary &p_grid) {
 	if (p_grid.is_empty()) {
-		set_grid(Transform3D(), Vector3i(), Vector<uint8_t>(), 0);
+		set_grid(Transform3D(), Vector3i(), Vector<uint8_t>(), Vector<uint8_t>(), 0);
 		return;
 	}
 
 	ERR_FAIL_COND(!p_grid.has("transform") || !p_grid.has("size") || !p_grid.has("data") || !p_grid.has("splats_hash"));
-	set_grid(p_grid["transform"], p_grid["size"], p_grid["data"], p_grid["splats_hash"]);
+	set_grid(p_grid["transform"], p_grid["size"], p_grid["data"], p_grid.get("normals", Vector<uint8_t>()), p_grid["splats_hash"]);
 }
 
 Dictionary GaussianSplatBakedLight::_get_grid() const {
@@ -61,6 +63,9 @@ Dictionary GaussianSplatBakedLight::_get_grid() const {
 		grid["transform"] = transform;
 		grid["size"] = size;
 		grid["data"] = data;
+		if (!normals.is_empty()) {
+			grid["normals"] = normals;
+		}
 		grid["splats_hash"] = splats_hash;
 	}
 	return grid;

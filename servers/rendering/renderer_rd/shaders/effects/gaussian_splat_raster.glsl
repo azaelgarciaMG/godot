@@ -60,6 +60,11 @@ splat_surfaces;
 layout(r32ui, set = 0, binding = 8) uniform restrict writeonly uimage2D dest_surface;
 #endif
 
+#ifdef USE_BAKED_NORMALS
+// Octahedral mapping with 12 bits per axis, and the length of the average with 8 bits. 0 if there is none.
+layout(r32ui, set = 0, binding = 9) uniform restrict writeonly uimage2D dest_normal;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	uvec2 bin_grid;
 	uint bin_size; // In pixels.
@@ -72,6 +77,9 @@ params;
 shared ProjectedSplat batch[BATCH_SIZE];
 #ifdef USE_LIGHTING
 shared vec3 batch_surfaces[BATCH_SIZE]; // Depth value at the center, and how it changes per pixel.
+#endif
+#ifdef USE_BAKED_NORMALS
+shared vec3 batch_normals[BATCH_SIZE]; // Null if there is none.
 #endif
 shared uint batch_masks[SUBTILE_COUNT * MASK_WORDS]; // Splats of the batch that overlap each subtile.
 shared uint unfinished;
@@ -112,6 +120,9 @@ void main() {
 	float weight_sum = 0.0;
 	uint lighting_index = 0;
 #endif
+#ifdef USE_BAKED_NORMALS
+	vec3 normal_sum = vec3(0.0);
+#endif
 
 	for (uint batch_first = first; batch_first < last; batch_first += BATCH_SIZE) {
 		for (uint i = local_index; i < SUBTILE_COUNT * MASK_WORDS; i += INVOCATION_COUNT) {
@@ -133,6 +144,9 @@ void main() {
 				SplatSurface splat_surface = splat_surfaces.data[splat_index];
 				vec2 slope = unpackHalf2x16(splat_surface.slope) / SLOPE_SCALE;
 				batch_surfaces[local_index] = orthogonal ? vec3(1.0, slope) * splat.distance : vec3(1.0, -slope) / splat.distance;
+#endif
+#ifdef USE_BAKED_NORMALS
+				batch_normals[local_index] = splat_surface.normal != 0 ? unpack_normal(splat_surface.normal) : vec3(0.0);
 #endif
 				for (uint i = 0; i < SUBTILE_COUNT; i++) {
 					vec2 subtile_center = (vec2(gl_WorkGroupID.xy * SUBTILES_PER_SIDE + uvec2(i % SUBTILES_PER_SIDE, i / SUBTILES_PER_SIDE)) + 0.5) * float(SUBTILE_SIZE);
@@ -179,6 +193,9 @@ void main() {
 				// Averaging the inverse would give too much weight to faint splats near the camera.
 				distance_sum += (orthogonal ? surface_depth : 1.0 / surface_depth) * weight;
 				weight_sum += weight;
+#ifdef USE_BAKED_NORMALS
+				normal_sum += batch_normals[index] * weight;
+#endif
 				// The splat that makes the pixel mostly opaque decides, as settings can't be blended.
 				if (transmittance > 0.5) {
 					lighting_index = floatBitsToUint(batch[index].distance) & LIGHTING_INDEX_MASK;
@@ -217,6 +234,16 @@ void main() {
 #ifdef USE_LIGHTING
 		float surface_distance = distance_sum / max(weight_sum, 1e-6);
 		imageStore(dest_surface, pixel, uvec4(floatBitsToUint(pack_lighting_index(surface_distance, lighting_index))));
+#endif
+#ifdef USE_BAKED_NORMALS
+		uint packed_normal = 0;
+		float normal_length = length(normal_sum);
+		if (normal_length > 0.0) {
+			uvec2 octahedron = uvec2(round((normal_to_octahedron(normal_sum / normal_length) * 0.5 + 0.5) * 4095.0));
+			uint average_length = uint(round(min(normal_length / weight_sum, 1.0) * 255.0));
+			packed_normal = octahedron.x | (octahedron.y << 12) | (average_length << 24);
+		}
+		imageStore(dest_normal, pixel, uvec4(packed_normal));
 #endif
 	}
 }

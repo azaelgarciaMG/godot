@@ -152,6 +152,14 @@ public:
 		return (uint64_t(p_size.x) * p_size.y * p_size.z * BAKED_LIGHT_TEXTURE_INDIRECT + uint64_t(indirect_size.x) * indirect_size.y * indirect_size.z * (BAKED_LIGHT_TEXTURE_MAX - BAKED_LIGHT_TEXTURE_INDIRECT)) * sizeof(uint32_t);
 	}
 
+	// Octahedral mapping. 0 means that there is none.
+	static uint32_t pack_normal(const Vector3 &p_normal) {
+		const Vector2 encoded = p_normal.octahedron_encode();
+		const uint32_t x = CLAMP(Math::round(encoded.x * 65535.0f), 0.0f, 65535.0f);
+		const uint32_t y = CLAMP(Math::round(encoded.y * 65535.0f), 0.0f, 65535.0f);
+		return MAX(x | (y << 16), 1u);
+	}
+
 	virtual RID gaussian_splat_allocate() { return RID(); }
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
@@ -164,7 +172,8 @@ public:
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
-	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data) {}
+	// Normals are optional. There is one for each splat, see pack_normal().
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

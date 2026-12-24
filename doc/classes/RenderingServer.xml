@@ -2051,9 +2051,11 @@
 			<param index="1" name="grid_transform" type="Transform3D" />
 			<param index="2" name="grid_size" type="Vector3i" />
 			<param index="3" name="data" type="PackedByteArray" />
+			<param index="4" name="normals" type="PackedByteArray" />
 			<description>
 				Sets the baked light of a Gaussian splat instance. [param grid_transform] places a cube between [code](0, 0, 0)[/code] and [code](1, 1, 1)[/code] in the local space of the instance, which is divided into [param grid_size] cells. If [param data] is empty, the baked light is removed.
 				[param data] has several 3D textures one after the other, with 4 bytes per cell and X changing first. The first one is direct light in the [constant Image.FORMAT_RGBE9995] format, followed by the average direction towards it for its red, green and blue channels. The last two are reflected light and its direction, with half as many cells along each axis (rounded up). Directions are along the axes of the grid, as signed normalized bytes with an unused fourth one.
+				[param normals] can be empty. Otherwise, it has the direction that the surface of each splat is facing in the local space of the instance, with 4 bytes per splat. The lower 16 bits are the X component of [method Vector3.octahedron_encode] as an unsigned normalized integer, and the upper ones are the Y component. A value of [code]0[/code] is for splats without a surface. If the number of splats doesn't match, the normals are ignored.
 				Lights with the [constant LIGHT_BAKE_STATIC] mode don't affect instances with baked light. Equivalent to [member GaussianSplat3D.baked_light].
 			</description>
 		</method>

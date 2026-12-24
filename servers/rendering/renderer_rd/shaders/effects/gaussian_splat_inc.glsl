@@ -60,7 +60,31 @@ float pack_lighting_index(float p_distance, uint p_index) {
 // What lights in the scene need to know about a splat, besides what is in ProjectedSplat.
 struct SplatSurface {
 	uint slope; // Change of the distance per pixel, as half floats.
+#ifdef USE_BAKED_NORMALS
+	uint normal; // In view space, see pack_normal().
+#endif
 };
+
+vec2 normal_to_octahedron(vec3 p_normal) {
+	vec3 n = p_normal / (abs(p_normal.x) + abs(p_normal.y) + abs(p_normal.z));
+	return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(n.xy, vec2(0.0)));
+}
+
+vec3 octahedron_to_normal(vec2 p_octahedron) {
+	vec3 n = vec3(p_octahedron, 1.0 - abs(p_octahedron.x) - abs(p_octahedron.y));
+	float t = max(-n.z, 0.0);
+	n.xy += mix(vec2(t), vec2(-t), greaterThanEqual(n.xy, vec2(0.0)));
+	return normalize(n);
+}
+
+// Must match RendererGaussianSplatStorage::pack_normal(). 0 means that there is none.
+uint pack_normal(vec3 p_normal) {
+	return max(packUnorm2x16(normal_to_octahedron(p_normal) * 0.5 + 0.5), 1u);
+}
+
+vec3 unpack_normal(uint p_normal) {
+	return octahedron_to_normal(unpackUnorm2x16(p_normal) * 2.0 - 1.0);
+}
 
 vec3 srgb_to_linear(vec3 p_color) {
 	return mix(pow((p_color + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), p_color * (1.0 / 12.92), lessThan(p_color, vec3(0.04045)));

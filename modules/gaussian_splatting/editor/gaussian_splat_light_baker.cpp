@@ -134,10 +134,14 @@ void GaussianSplatLightBaker::_add_light(Light3D *p_light) {
 }
 
 void GaussianSplatLightBaker::_add_caster(const Vector<Vector3> &p_vertices, uint32_t p_layers) {
-	if (!p_vertices.is_empty()) {
+	if (p_vertices.is_empty()) {
+		return;
+	}
+	if (raycaster.is_valid()) {
 		raycaster->add_mesh(p_vertices, Vector<int32_t>(), caster_layers.size());
 		caster_layers.push_back(p_layers);
 	}
+	surfaces.add_triangles(p_vertices, node->get_global_transform().xform(node->get_splats()->get_aabb()));
 }
 
 static void _append_triangles(const Ref<Mesh> &p_mesh, const MeshInstance3D *p_mesh_instance, const Ref<Material> &p_material_override, const Transform3D &p_transform, Vector<Vector3> &r_vertices) {
@@ -895,6 +899,75 @@ bool GaussianSplatLightBaker::_run(void (GaussianSplatLightBaker::*p_method)(uin
 	return true;
 }
 
+void GaussianSplatLightBaker::_smooth_normals_block(uint32_t p_index, void *p_userdata) {
+	const uint32_t first = (first_block + p_index) * BLOCK_SIZE;
+	const uint32_t last = MIN(first + BLOCK_SIZE, smooth_normals.size());
+	for (uint32_t i = first; i < last; i++) {
+		smooth_normals[i] = surfaces.get_smooth_normal(i);
+	}
+}
+
+void GaussianSplatLightBaker::_find_normals_block(uint32_t p_index, void *p_userdata) {
+	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
+
+	const Transform3D transform = node->get_global_transform();
+	const Basis inverse = transform.basis.inverse();
+	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(node->get_splats()->get_packed_splats().ptr());
+
+	const uint32_t first = (first_block + p_index) * BLOCK_SIZE;
+	const uint32_t last = MIN(first + BLOCK_SIZE, normals.size());
+	for (uint32_t i = first; i < last; i++) {
+		const PackedSplat &splat = splats[i];
+		const Vector3 position = transform.xform(Vector3(splat.position[0], splat.position[1], splat.position[2]));
+		if (!position.is_finite()) {
+			continue;
+		}
+		const Vector3 scale(
+				RendererGaussianSplatStorage::unpack_scale(splat.scale[0]),
+				RendererGaussianSplatStorage::unpack_scale(splat.scale[1]),
+				RendererGaussianSplatStorage::unpack_scale(splat.scale[2]));
+		const Vector3 normal = surfaces.find_normal(position, transform.basis * Basis(RendererGaussianSplatStorage::unpack_rotation(splat.rotation), scale));
+		if (!normal.is_zero_approx()) {
+			// The renderer transforms it like a position, so that it's right again in the scene.
+			normals[i] = RendererGaussianSplatStorage::pack_normal(inverse.xform(normal).normalized());
+		}
+	}
+}
+
+bool GaussianSplatLightBaker::_find_normals(StepFunction p_step, void *p_userdata) {
+	if (surfaces.get_triangle_count() == 0) {
+		return true;
+	}
+
+	const String description = TTR("Finding surfaces...");
+	smooth_normals.resize(surfaces.get_triangle_count());
+	for (int i = 0; i < NORMAL_SMOOTH_PASSES; i++) {
+		if (!_run(&GaussianSplatLightBaker::_smooth_normals_block, smooth_normals.size(), 0.0f, 0.0f, description, p_step, p_userdata)) {
+			return false;
+		}
+		surfaces.set_normals(smooth_normals);
+	}
+
+	normals.resize_initialized(node->get_splats()->get_splat_count());
+	if (!_run(&GaussianSplatLightBaker::_find_normals_block, normals.size(), 0.0f, 0.0f, description, p_step, p_userdata)) {
+		return false;
+	}
+
+	const RendererGaussianSplatStorage::PackedSplat *splats = reinterpret_cast<const RendererGaussianSplatStorage::PackedSplat *>(node->get_splats()->get_packed_splats().ptr());
+	uint32_t visible_count = 0;
+	uint32_t covered_count = 0;
+	for (uint32_t i = 0; i < normals.size(); i++) {
+		if (splats[i].opacity > UINT16_MAX / 10) {
+			visible_count++;
+			covered_count += normals[i] != 0;
+		}
+	}
+	if (covered_count < visible_count * MIN_SURFACE_COVERAGE) {
+		normals.reset();
+	}
+	return true;
+}
+
 Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error) {
 	ERR_FAIL_NULL_V(p_node, Ref<GaussianSplatBakedLight>());
 	ERR_FAIL_NULL_V(p_root, Ref<GaussianSplatBakedLight>());
@@ -928,13 +1001,14 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 	splat_shadows = has_shadows && node->is_baking_splat_shadows();
 	if (has_shadows || bounces > 0) {
 		raycaster = StaticRaycaster::create();
-		if (raycaster.is_valid()) {
-			_find_nodes(p_root, true);
-			raycaster->commit();
-		} else if (has_shadows) {
+		if (raycaster.is_null() && has_shadows) {
 			r_error = TTR("Shadows can't be baked, as the `raycast` module was disabled at compile-time.\nDisable the shadows of all static lights to bake without them.");
 			return Ref<GaussianSplatBakedLight>();
 		}
+	}
+	_find_nodes(p_root, true);
+	if (raycaster.is_valid()) {
+		raycaster->commit();
 	}
 
 	_create_samples();
@@ -943,6 +1017,9 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 		return Ref<GaussianSplatBakedLight>();
 	}
 	_find_active_cells();
+	if (!_find_normals(p_step, p_userdata)) {
+		return Ref<GaussianSplatBakedLight>();
+	}
 
 	const float direct_end = bounces > 0 ? 0.6f : 1.0f;
 	for (uint32_t i = 0; i < lights.size(); i++) {
@@ -1037,9 +1114,15 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 	pack(active_indirect_cells, indirect_size, false, [&](uint32_t p_index) { return indirect[p_index].light; });
 	pack(active_indirect_cells, indirect_size, true, [&](uint32_t p_index) { return indirect[p_index].weight > 0.0f ? indirect[p_index].direction / indirect[p_index].weight : Vector3(); });
 
+	Vector<uint8_t> packed_normals;
+	packed_normals.resize(normals.size() * sizeof(uint32_t));
+	if (!normals.is_empty()) {
+		memcpy(packed_normals.ptrw(), normals.ptr(), packed_normals.size());
+	}
+
 	const Transform3D grid_transform(Basis::from_scale(bounds.size), bounds.position);
 	Ref<GaussianSplatBakedLight> baked_light;
 	baked_light.instantiate();
-	baked_light->set_grid(node->get_global_transform().affine_inverse() * grid_transform, size, packed, data->get_splats_hash());
+	baked_light->set_grid(node->get_global_transform().affine_inverse() * grid_transform, size, packed, packed_normals, data->get_splats_hash());
 	return baked_light;
 }

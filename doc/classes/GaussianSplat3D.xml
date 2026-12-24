@@ -46,6 +46,7 @@
 		<member name="surface_shading" type="float" setter="set_surface_shading" getter="get_surface_shading" default="0.0">
 			How much the light that splats receive depends on the direction their surface is facing. If set to [code]0[/code], they are lit as if they were always facing the light. If set to [code]1[/code], they are lit like a mesh with a rough material, so surfaces that face away from a light stay dark.
 			The direction of the surface is estimated from the distance of the splats around each pixel. This works well for captures with accurate geometry, such as when they were trained with depth and normal maps. Otherwise, lights look blotchy, and a lower value or [code]0[/code] is a better choice. Any value above [code]0[/code] has a performance cost that depends on the resolution, but not on the number of lights.
+			The result is cleaner if [member baked_light] was baked while a mesh with the shape of the capture was in the scene, as the direction of the surface is taken from the mesh then. This also applies to real-time lights. It needs the same settings as a mesh that casts baked shadows, and has to be close to at least three quarters of the splats. Splats without a surface nearby are lit as if they were always facing the light.
 			[b]Note:[/b] This doesn't affect the original colors of the splats.
 		</member>
 	</members>

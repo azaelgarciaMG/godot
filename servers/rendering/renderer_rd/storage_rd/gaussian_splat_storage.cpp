@@ -147,9 +147,14 @@ void GaussianSplatStorage::_clear_baked_light(Instance *p_instance) {
 			texture = RID();
 		}
 	}
+	if (p_instance->normal_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_instance->normal_buffer);
+		p_instance->normal_buffer = RID();
+	}
+	p_instance->normal_count = 0;
 }
 
-void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data) {
+void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
@@ -159,6 +164,7 @@ void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instanc
 	}
 
 	ERR_FAIL_COND(p_size.x <= 0 || p_size.y <= 0 || p_size.z <= 0);
+	ERR_FAIL_COND(p_normals.size() % sizeof(uint32_t) != 0);
 	ERR_FAIL_COND_MSG(uint64_t(p_data.size()) != get_baked_light_size(p_size), vformat("Expected %d bytes of baked light, got %d.", get_baked_light_size(p_size), p_data.size()));
 	const uint64_t max_size = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURE_SIZE_3D);
 	ERR_FAIL_COND_MSG(uint64_t(p_size[p_size.max_axis_index()]) > max_size, vformat("The baked light of Gaussian splats is too large for this GPU, which only supports 3D textures of up to %d pixels. Bake it again with larger cells.", max_size));
@@ -184,6 +190,15 @@ void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instanc
 			ERR_FAIL_MSG("Unable to allocate video memory for the baked light of Gaussian splats.");
 		}
 		offset += byte_count;
+	}
+
+	if (!p_normals.is_empty()) {
+		instance->normal_buffer = RD::get_singleton()->storage_buffer_create(p_normals.size(), p_normals);
+		if (instance->normal_buffer.is_null()) {
+			_clear_baked_light(instance);
+			ERR_FAIL_MSG("Unable to allocate video memory for the baked light of Gaussian splats.");
+		}
+		instance->normal_count = p_normals.size() / sizeof(uint32_t);
 	}
 }
 

@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "gaussian_splat_surfaces.h"
 #include "gaussian_splat_tracer.h"
 
 #include "core/math/color.h"
@@ -52,6 +53,7 @@ class StaticRaycaster;
 // - Light that comes straight from lights is calculated for each cell, together with its direction.
 // - Rays in all directions look for the surfaces that each cell sees. They reflect the light of the cell in
 //   front of them, with the color of the splats. This repeats for each bounce.
+// If there is a mesh of the capture, each splat also gets the direction that its surface is facing from it.
 class GaussianSplatLightBaker {
 public:
 	// Returns whether to cancel.
@@ -115,6 +117,9 @@ private:
 	static constexpr int SURFACE_MARGIN = 3;
 	// Rays start this many cells away, so that they don't hit the surface that they come from.
 	static constexpr float RAY_OFFSET = 1.5f;
+	static constexpr int NORMAL_SMOOTH_PASSES = 3;
+	// If fewer splats have a surface, there is no mesh of the capture, or it's incomplete.
+	static constexpr float MIN_SURFACE_COVERAGE = 0.75f;
 
 	struct DirectCell {
 		Vector3 light;
@@ -156,6 +161,9 @@ private:
 	LocalVector<int32_t> indirect_indices;
 	LocalVector<Hit> hits; // For each of the bounce directions of each active indirect cell.
 	GaussianSplatTracer tracer;
+	GaussianSplatSurfaces surfaces;
+	LocalVector<Vector3> smooth_normals; // For each triangle of the surfaces.
+	LocalVector<uint32_t> normals; // Per splat.
 
 	LocalVector<Light> lights;
 	Ref<StaticRaycaster> raycaster;
@@ -200,6 +208,10 @@ private:
 	void _smooth_block(uint32_t p_index, void *p_userdata);
 	void _bake_indirect_block(uint32_t p_index, void *p_userdata);
 	void _smooth(LocalVector<IndirectCell> &r_cells);
+	void _smooth_normals_block(uint32_t p_index, void *p_userdata);
+	void _find_normals_block(uint32_t p_index, void *p_userdata);
+	// Leaves them empty if there aren't enough surfaces. Returns false if it was canceled.
+	bool _find_normals(StepFunction p_step, void *p_userdata);
 	// Returns false if it was canceled.
 	bool _run(void (GaussianSplatLightBaker::*p_method)(uint32_t, void *), uint32_t p_count, float p_from, float p_to, const String &p_description, StepFunction p_step, void *p_userdata);
 

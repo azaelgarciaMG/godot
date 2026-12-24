@@ -36,6 +36,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -239,9 +240,9 @@ void GaussianSplats::_bin(const Ref<ViewBuffers> &p_buffers) {
 	rd->compute_list_end();
 }
 
-void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, const Size2i &p_size) {
+void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, RID p_dest_normals, const Size2i &p_size) {
 	RD *rd = RD::get_singleton();
-	const LightingMode lighting_mode = p_dest_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	const LightingMode lighting_mode = p_dest_normals.is_valid() ? LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS : (p_dest_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED);
 	RID shader = raster.shader.version_get_shader(raster.shader_version, lighting_mode);
 	ERR_FAIL_COND(shader.is_null());
 
@@ -258,7 +259,12 @@ void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID
 	if (lighting_mode != LIGHTING_MODE_DISABLED) {
 		RD::Uniform u_surfaces(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, p_buffers->surface_buffer);
 		RD::Uniform u_dest_surface(RD::UNIFORM_TYPE_IMAGE, 8, p_dest_surface);
-		uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_surfaces, u_dest_surface);
+		if (lighting_mode == LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS) {
+			RD::Uniform u_dest_normals(RD::UNIFORM_TYPE_IMAGE, 9, p_dest_normals);
+			uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_surfaces, u_dest_surface, u_dest_normals);
+		} else {
+			uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_surfaces, u_dest_surface);
+		}
 	} else {
 		uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view);
 	}
@@ -279,11 +285,11 @@ void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID
 	rd->compute_list_end();
 }
 
-void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, const Vector<RID> &p_baked_light_textures, RID p_dest_framebuffer) {
+void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, RID p_source_baked_normals, const Vector<RID> &p_baked_light_textures, RID p_dest_framebuffer) {
 	RD *rd = RD::get_singleton();
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
-	const LightingMode lighting_mode = p_source_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	const LightingMode lighting_mode = p_source_surface.is_null() ? LIGHTING_MODE_DISABLED : (p_source_baked_normals.is_valid() ? LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS : LIGHTING_MODE_ENABLED);
 	const int mode = lighting_mode != LIGHTING_MODE_DISABLED && p_source_normals.is_null() ? COMPOSITE_MODE_NORMALS : int(lighting_mode);
 	RID shader = composite.shader.version_get_shader(composite.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
@@ -303,7 +309,12 @@ void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderD
 			source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_baked_light);
 		} else {
 			RD::Uniform u_source_normals(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 6, Vector<RID>({ sampler, p_source_normals }));
-			source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_baked_light, u_source_normals);
+			if (lighting_mode == LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS) {
+				RD::Uniform u_source_baked_normals(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 7, Vector<RID>({ sampler, p_source_baked_normals }));
+				source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_baked_light, u_source_normals, u_source_baked_normals);
+			} else {
+				source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_baked_light, u_source_normals);
+			}
 		}
 
 		LightStorage *light_storage = LightStorage::get_singleton();
@@ -375,6 +386,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		Transform3D model_view;
 		Color captured_light;
 		uint32_t lighting_index = 0;
+		RID normal_buffer; // Null if there are no baked normals.
 	};
 
 	LightStorage *light_storage = LightStorage::get_singleton();
@@ -410,7 +422,8 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	LocalVector<BakedLightGrid> baked_light_grids;
 	Vector<RID> baked_light_textures;
 	bool use_lighting = false;
-	bool use_surface_shading = false;
+	bool use_estimated_normals = false;
+	bool use_baked_normals = false;
 	uint32_t total_count = 0;
 	for (uint64_t i = 0; i < p_instances.size(); i++) {
 		const GaussianSplatStorage::Instance *instance = storage->get_instance(p_instances[i]);
@@ -463,6 +476,10 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			}
 		}
 		settings.layer_mask = instance->layer_mask;
+		if (instance->normal_buffer.is_valid() && instance->normal_count == gaussian_splat->count) {
+			batch.normal_buffer = instance->normal_buffer;
+			settings.use_baked_normals = 1;
+		}
 		settings.captured_light[0] = batch.captured_light.r;
 		settings.captured_light[1] = batch.captured_light.g;
 		settings.captured_light[2] = batch.captured_light.b;
@@ -475,7 +492,10 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			}
 		}
 		use_lighting = use_lighting || settings.scene_light_energy > 0.0f;
-		use_surface_shading = use_surface_shading || (settings.scene_light_energy > 0.0f && settings.surface_shading > 0.0f);
+		if (settings.scene_light_energy > 0.0f && settings.surface_shading > 0.0f) {
+			use_baked_normals = use_baked_normals || settings.use_baked_normals;
+			use_estimated_normals = use_estimated_normals || !settings.use_baked_normals;
+		}
 		while (batch.lighting_index < lighting_settings.size() && memcmp(&lighting_settings[batch.lighting_index], &settings, sizeof(LightingSettings)) != 0) {
 			batch.lighting_index++;
 		}
@@ -528,7 +548,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	const State state = {};
 	RD::get_singleton()->buffer_update(buffers->state_buffer, 0, sizeof(State), &state);
 
-	const LightingMode lighting_mode = use_lighting ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	const LightingMode lighting_mode = use_baked_normals ? LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS : (use_lighting ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED);
 	RID project_shader = project.shader.version_get_shader(project.shader_version, lighting_mode);
 	RID setup_shader = bin.shader.version_get_shader(bin.shader_version, BIN_MODE_SETUP);
 	ERR_FAIL_COND(project_shader.is_null() || setup_shader.is_null());
@@ -568,11 +588,19 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		push_constant.sh_degree = batch.gaussian_splat->sh_degree;
 		push_constant.sh_stride = RendererGaussianSplatStorage::get_sh_stride(batch.gaussian_splat->sh_degree) / sizeof(uint32_t);
 		push_constant.lighting_index = batch.lighting_index;
+		push_constant.use_baked_normals = batch.normal_buffer.is_valid();
 		push_constant.captured_light[0] = use_lighting ? 1.0f : batch.captured_light.r;
 		push_constant.captured_light[1] = use_lighting ? 1.0f : batch.captured_light.g;
 		push_constant.captured_light[2] = use_lighting ? 1.0f : batch.captured_light.b;
 
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh), 1);
+		RID splat_uniform_set;
+		if (use_baked_normals) {
+			RD::Uniform u_normals(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, batch.normal_buffer.is_valid() ? batch.normal_buffer : MeshStorage::get_singleton()->get_default_rd_storage_buffer());
+			splat_uniform_set = uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_normals);
+		} else {
+			splat_uniform_set = uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh);
+		}
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, splat_uniform_set, 1);
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ProjectPushConstant));
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, batch.gaussian_splat->count, 1, 1);
 	}
@@ -611,25 +639,32 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		}
 		surface = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE);
 	}
+	RID baked_normals;
+	if (use_baked_normals) {
+		if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_BAKED_NORMALS)) {
+			render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_BAKED_NORMALS, RD::DATA_FORMAT_R32_UINT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
+		}
+		baked_normals = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_BAKED_NORMALS);
+	}
 	// Reflection probes have their own depth buffer.
 	const RID depth = p_render_data->reflection_probe.is_valid() ? light_storage->reflection_probe_instance_get_depth_texture(p_render_data->reflection_probe) : render_buffers->get_depth_texture();
-	_raster(buffers, depth, color, surface, size);
+	_raster(buffers, depth, color, surface, baked_normals, size);
 
 	RENDER_TIMESTAMP(use_lighting ? "Light and Composite Splats" : "Composite Splats");
 	RID normals;
 	if (use_lighting) {
 		normals = TextureStorage::get_singleton()->texture_rd_get_default(TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
-		if (use_surface_shading) {
+		if (use_estimated_normals) {
 			if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_NORMALS)) {
 				render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_NORMALS, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, (size + Size2i(NORMAL_SCALE - 1, NORMAL_SCALE - 1)) / NORMAL_SCALE);
 			}
 			normals = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_NORMALS);
-			_composite(buffers, p_render_data, p_shadow_sampler, color, surface, RID(), baked_light_textures, FramebufferCacheRD::get_singleton()->get_cache(normals));
+			_composite(buffers, p_render_data, p_shadow_sampler, color, surface, RID(), RID(), baked_light_textures, FramebufferCacheRD::get_singleton()->get_cache(normals));
 		}
 	}
-	_composite(buffers, p_render_data, p_shadow_sampler, color, surface, normals, baked_light_textures, p_dest_framebuffer);
+	_composite(buffers, p_render_data, p_shadow_sampler, color, surface, normals, baked_normals, baked_light_textures, p_dest_framebuffer);
 	if (p_resolved_framebuffer.is_valid()) {
-		_composite(buffers, p_render_data, p_shadow_sampler, color, surface, normals, baked_light_textures, p_resolved_framebuffer);
+		_composite(buffers, p_render_data, p_shadow_sampler, color, surface, normals, baked_normals, baked_light_textures, p_resolved_framebuffer);
 	}
 
 	RENDER_TIMESTAMP("< Gaussian Splats");
@@ -640,6 +675,7 @@ GaussianSplats::GaussianSplats(uint32_t p_max_directional_lights) {
 	Vector<String> lighting_modes;
 	lighting_modes.push_back("");
 	lighting_modes.push_back("\n#define USE_LIGHTING\n");
+	lighting_modes.push_back("\n#define USE_LIGHTING\n#define USE_BAKED_NORMALS\n");
 
 	project.shader.initialize(lighting_modes);
 	project.shader_version = project.shader.version_create();
