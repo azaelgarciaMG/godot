@@ -31,49 +31,68 @@
 #include "gaussian_splat_baked_light.h"
 
 #include "core/object/class_db.h"
+#include "servers/rendering/storage/gaussian_splat_storage.h"
 
-void GaussianSplatBakedLight::set_data(const Vector<uint8_t> &p_data, uint32_t p_splats_hash) {
-	ERR_FAIL_COND(p_data.size() % sizeof(uint32_t) != 0);
+Error GaussianSplatBakedLight::set_grid(const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, uint32_t p_splats_hash) {
+	ERR_FAIL_COND_V(p_size.x < 0 || p_size.y < 0 || p_size.z < 0, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(uint64_t(p_data.size()) != RendererGaussianSplatStorage::get_baked_light_size(p_size), ERR_INVALID_DATA);
+
+	transform = p_transform;
+	size = p_size;
 	data = p_data;
 	splats_hash = p_splats_hash;
 	emit_changed();
+	return OK;
 }
 
-void GaussianSplatBakedLight::_set_data(const Vector<uint8_t> &p_data) {
-	set_data(p_data, splats_hash);
+void GaussianSplatBakedLight::_set_grid(const Dictionary &p_grid) {
+	if (p_grid.is_empty()) {
+		set_grid(Transform3D(), Vector3i(), Vector<uint8_t>(), 0);
+		return;
+	}
+
+	ERR_FAIL_COND(!p_grid.has("transform") || !p_grid.has("size") || !p_grid.has("data") || !p_grid.has("splats_hash"));
+	set_grid(p_grid["transform"], p_grid["size"], p_grid["data"], p_grid["splats_hash"]);
 }
 
-void GaussianSplatBakedLight::_set_splats_hash(uint32_t p_hash) {
-	set_data(data, p_hash);
+Dictionary GaussianSplatBakedLight::_get_grid() const {
+	Dictionary grid;
+	if (!data.is_empty()) {
+		grid["transform"] = transform;
+		grid["size"] = size;
+		grid["data"] = data;
+		grid["splats_hash"] = splats_hash;
+	}
+	return grid;
 }
 
 bool GaussianSplatBakedLight::is_made_for(const Ref<GaussianSplatData> &p_splats) const {
-	if (p_splats.is_null() || p_splats->get_splat_count() != get_splat_count()) {
-		return false;
+	return p_splats.is_valid() && !data.is_empty() && splats_hash == p_splats->get_splats_hash();
+}
+
+Color GaussianSplatBakedLight::get_light(const Vector3 &p_position) const {
+	if (data.is_empty()) {
+		return Color(0, 0, 0);
 	}
-	// Files from before there was a hash only have the number of splats to compare.
-	return splats_hash == 0 || splats_hash == p_splats->get_splats_hash();
-}
 
-int GaussianSplatBakedLight::get_splat_count() const {
-	return data.size() / sizeof(uint32_t);
-}
-
-Color GaussianSplatBakedLight::get_splat_light(int p_index) const {
-	ERR_FAIL_INDEX_V(p_index, get_splat_count(), Color());
-	return Color::from_rgbe9995(reinterpret_cast<const uint32_t *>(data.ptr())[p_index]);
+	const Vector3 position = transform.affine_inverse().xform(p_position).clampf(0.0, 1.0);
+	const auto get_cell = [&](const Vector3i &p_size) {
+		const Vector3i cell = Vector3i(position * Vector3(p_size)).min(p_size - Vector3i(1, 1, 1));
+		return (int64_t(cell.z) * p_size.y + cell.y) * p_size.x + cell.x;
+	};
+	const Vector3i indirect_size = RendererGaussianSplatStorage::get_indirect_light_size(size);
+	const int64_t cell_count = int64_t(size.x) * size.y * size.z;
+	const uint32_t *values = reinterpret_cast<const uint32_t *>(data.ptr());
+	const Color light = Color::from_rgbe9995(values[get_cell(size)]) + Color::from_rgbe9995(values[cell_count * RendererGaussianSplatStorage::BAKED_LIGHT_TEXTURE_INDIRECT + get_cell(indirect_size)]);
+	return Color(light.r, light.g, light.b);
 }
 
 void GaussianSplatBakedLight::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("get_splat_count"), &GaussianSplatBakedLight::get_splat_count);
-	ClassDB::bind_method(D_METHOD("get_splat_light", "index"), &GaussianSplatBakedLight::get_splat_light);
+	ClassDB::bind_method(D_METHOD("get_grid_size"), &GaussianSplatBakedLight::get_grid_size);
+	ClassDB::bind_method(D_METHOD("get_light", "position"), &GaussianSplatBakedLight::get_light);
 
-	ClassDB::bind_method(D_METHOD("_set_data", "data"), &GaussianSplatBakedLight::_set_data);
-	ClassDB::bind_method(D_METHOD("_get_data"), &GaussianSplatBakedLight::get_data);
+	ClassDB::bind_method(D_METHOD("_set_grid", "grid"), &GaussianSplatBakedLight::_set_grid);
+	ClassDB::bind_method(D_METHOD("_get_grid"), &GaussianSplatBakedLight::_get_grid);
 
-	ClassDB::bind_method(D_METHOD("_set_splats_hash", "hash"), &GaussianSplatBakedLight::_set_splats_hash);
-	ClassDB::bind_method(D_METHOD("_get_splats_hash"), &GaussianSplatBakedLight::get_splats_hash);
-
-	ADD_PROPERTY(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_data", "_get_data");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "_splats_hash", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_splats_hash", "_get_splats_hash");
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "_grid", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_grid", "_get_grid");
 }

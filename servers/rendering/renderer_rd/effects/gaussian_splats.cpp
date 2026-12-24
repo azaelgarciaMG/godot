@@ -31,11 +31,11 @@
 #include "gaussian_splats.h"
 
 #include "core/object/callable_mp.h"
+#include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
-#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -64,7 +64,7 @@ void GaussianSplats::ViewBuffers::update(uint32_t p_splat_count, const Size2i &p
 	}
 
 	if (p_use_lighting && lighting_uniform_buffer.is_null()) {
-		lighting_uniform_buffer = rd->uniform_buffer_create(MAX_LIGHTING_SETTINGS * sizeof(LightingSettings));
+		lighting_uniform_buffer = rd->uniform_buffer_create(sizeof(LightingUBO));
 	}
 	if (p_use_lighting && surface_capacity < splat_capacity) {
 		if (surface_buffer.is_valid()) {
@@ -239,16 +239,9 @@ void GaussianSplats::_bin(const Ref<ViewBuffers> &p_buffers) {
 	rd->compute_list_end();
 }
 
-GaussianSplats::LightingMode GaussianSplats::_get_lighting_mode(bool p_use_lighting, bool p_use_unlit_color) {
-	if (!p_use_lighting) {
-		return LIGHTING_MODE_DISABLED;
-	}
-	return p_use_unlit_color ? LIGHTING_MODE_ENABLED_WITH_UNLIT_COLOR : LIGHTING_MODE_ENABLED;
-}
-
-void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_unlit_color, RID p_dest_surface, const Size2i &p_size) {
+void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, const Size2i &p_size) {
 	RD *rd = RD::get_singleton();
-	const LightingMode lighting_mode = _get_lighting_mode(p_dest_surface.is_valid(), p_dest_unlit_color.is_valid());
+	const LightingMode lighting_mode = p_dest_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
 	RID shader = raster.shader.version_get_shader(raster.shader_version, lighting_mode);
 	ERR_FAIL_COND(shader.is_null());
 
@@ -265,12 +258,7 @@ void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID
 	if (lighting_mode != LIGHTING_MODE_DISABLED) {
 		RD::Uniform u_surfaces(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, p_buffers->surface_buffer);
 		RD::Uniform u_dest_surface(RD::UNIFORM_TYPE_IMAGE, 8, p_dest_surface);
-		if (lighting_mode == LIGHTING_MODE_ENABLED_WITH_UNLIT_COLOR) {
-			RD::Uniform u_dest_unlit_color(RD::UNIFORM_TYPE_IMAGE, 9, p_dest_unlit_color);
-			uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_surfaces, u_dest_surface, u_dest_unlit_color);
-		} else {
-			uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_surfaces, u_dest_surface);
-		}
+		uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view, u_surfaces, u_dest_surface);
 	} else {
 		uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_state, u_offsets, u_projected, u_entries, u_depth, u_dest_color, u_view);
 	}
@@ -291,12 +279,13 @@ void GaussianSplats::_raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID
 	rd->compute_list_end();
 }
 
-void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_unlit_color, RID p_source_surface, RID p_dest_framebuffer) {
+void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, const Vector<RID> &p_baked_light_textures, RID p_dest_framebuffer) {
 	RD *rd = RD::get_singleton();
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
-	const LightingMode lighting_mode = _get_lighting_mode(p_source_surface.is_valid(), p_source_unlit_color.is_valid());
-	RID shader = composite.shader.version_get_shader(composite.shader_version, lighting_mode);
+	const LightingMode lighting_mode = p_source_surface.is_valid() ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
+	const int mode = lighting_mode != LIGHTING_MODE_DISABLED && p_source_normals.is_null() ? COMPOSITE_MODE_NORMALS : int(lighting_mode);
+	RID shader = composite.shader.version_get_shader(composite.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
 	RID sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -309,11 +298,12 @@ void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderD
 		RD::Uniform u_source_surface(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, p_source_surface }));
 		RD::Uniform u_view(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, p_buffers->view_uniform_buffer);
 		RD::Uniform u_lighting(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 3, p_buffers->lighting_uniform_buffer);
-		if (lighting_mode == LIGHTING_MODE_ENABLED_WITH_UNLIT_COLOR) {
-			RD::Uniform u_source_unlit_color(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ sampler, p_source_unlit_color }));
-			source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_source_unlit_color);
+		RD::Uniform u_baked_light(RD::UNIFORM_TYPE_TEXTURE, 5, p_baked_light_textures);
+		if (mode == COMPOSITE_MODE_NORMALS) {
+			source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_baked_light);
 		} else {
-			source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting);
+			RD::Uniform u_source_normals(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 6, Vector<RID>({ sampler, p_source_normals }));
+			source_uniform_set = uniform_set_cache->get_cache(shader, 0, u_source_color, u_source_surface, u_view, u_lighting, u_baked_light, u_source_normals);
 		}
 
 		LightStorage *light_storage = LightStorage::get_singleton();
@@ -357,7 +347,7 @@ void GaussianSplats::_composite(const Ref<ViewBuffers> &p_buffers, const RenderD
 	}
 
 	RD::DrawListID draw_list = rd->draw_list_begin(p_dest_framebuffer);
-	rd->draw_list_bind_render_pipeline(draw_list, composite.pipelines[lighting_mode].get_render_pipeline(RD::INVALID_ID, rd->framebuffer_get_format(p_dest_framebuffer)));
+	rd->draw_list_bind_render_pipeline(draw_list, composite.pipelines[mode].get_render_pipeline(RD::INVALID_ID, rd->framebuffer_get_format(p_dest_framebuffer)));
 	rd->draw_list_bind_uniform_set(draw_list, source_uniform_set, 0);
 	if (lighting_mode != LIGHTING_MODE_DISABLED) {
 		rd->draw_list_bind_uniform_set(draw_list, light_uniform_set, 1);
@@ -384,12 +374,9 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		const GaussianSplatStorage::GaussianSplat *gaussian_splat = nullptr;
 		Transform3D model_view;
 		Color captured_light;
-		RID baked_light_buffer; // Null if there is none.
-		float baked_light_energy = 0.0f;
 		uint32_t lighting_index = 0;
 	};
 
-	// Clouds with baked light already include the static lights.
 	LightStorage *light_storage = LightStorage::get_singleton();
 	struct Light {
 		uint32_t cull_mask = 0;
@@ -420,8 +407,10 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 
 	LocalVector<Batch> batches;
 	LocalVector<LightingSettings> lighting_settings;
+	LocalVector<BakedLightGrid> baked_light_grids;
+	Vector<RID> baked_light_textures;
 	bool use_lighting = false;
-	bool use_unlit_color = false;
+	bool use_surface_shading = false;
 	uint32_t total_count = 0;
 	for (uint64_t i = 0; i < p_instances.size(); i++) {
 		const GaussianSplatStorage::Instance *instance = storage->get_instance(p_instances[i]);
@@ -445,22 +434,48 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 
 		LightingSettings settings = {};
 		batch.captured_light = instance->captured_light;
-		if (instance->baked_light_count == gaussian_splat->count) {
-			batch.baked_light_buffer = instance->baked_light_buffer;
-			batch.baked_light_energy = instance->scene_light_energy;
-			settings.skip_static_lights = 1;
+		if (instance->baked_light_textures[0].is_valid() && instance->scene_light_energy > 0.0f) {
+			const Transform3D grid_to_view = batch.model_view * instance->baked_light_transform;
+			if (baked_light_grids.size() == MAX_BAKED_LIGHTS) {
+				WARN_PRINT_ONCE(vformat("Too many Gaussian splats with baked light in view, only %d can be used at once. Others use real-time lights.", MAX_BAKED_LIGHTS));
+			} else if (grid_to_view.basis.determinant() != 0.0) {
+				const Vector3i size = instance->baked_light_size;
+				const Vector3i indirect_size = RendererGaussianSplatStorage::get_indirect_light_size(size);
+				BakedLightGrid grid = {};
+				MaterialStorage::store_transform(grid_to_view.affine_inverse(), grid.view_to_grid);
+				float cell_size = 0.0f;
+				for (int j = 0; j < 3; j++) {
+					grid.extents[j] = grid_to_view.basis.get_column(j).length();
+					// Cells of indirect light are twice as large, so they cover more if the size is odd.
+					grid.indirect_scale[j] = size[j] * 0.5f / indirect_size[j];
+					cell_size = MAX(cell_size, grid.extents[j] / size[j]);
+				}
+				grid.normal_offset = cell_size * BAKED_LIGHT_NORMAL_OFFSET;
+				baked_light_grids.push_back(grid);
+				for (const RID &texture : instance->baked_light_textures) {
+					baked_light_textures.push_back(texture);
+				}
+
+				// This already includes static lights.
+				settings.baked_light = baked_light_grids.size();
+				settings.scene_light_energy = instance->scene_light_energy;
+				settings.surface_shading = instance->surface_shading;
+			}
 		}
 		settings.layer_mask = instance->layer_mask;
+		settings.captured_light[0] = batch.captured_light.r;
+		settings.captured_light[1] = batch.captured_light.g;
+		settings.captured_light[2] = batch.captured_light.b;
 		const AABB aabb = instance->transform.xform(gaussian_splat->aabb);
 		for (const Light &light : lights) {
-			if ((light.cull_mask & settings.layer_mask) && !(light.is_static && settings.skip_static_lights) && (light.is_directional || light.aabb.intersects(aabb))) {
+			if ((light.cull_mask & settings.layer_mask) && !(light.is_static && settings.baked_light) && (light.is_directional || light.aabb.intersects(aabb))) {
 				settings.scene_light_energy = instance->scene_light_energy;
 				settings.surface_shading = instance->surface_shading;
 				break;
 			}
 		}
 		use_lighting = use_lighting || settings.scene_light_energy > 0.0f;
-		use_unlit_color = use_unlit_color || batch.baked_light_energy > 0.0f || batch.captured_light.r != 1.0f || batch.captured_light.g != 1.0f || batch.captured_light.b != 1.0f;
+		use_surface_shading = use_surface_shading || (settings.scene_light_energy > 0.0f && settings.surface_shading > 0.0f);
 		while (batch.lighting_index < lighting_settings.size() && memcmp(&lighting_settings[batch.lighting_index], &settings, sizeof(LightingSettings)) != 0) {
 			batch.lighting_index++;
 		}
@@ -502,12 +517,18 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 
 	if (use_lighting) {
 		RD::get_singleton()->buffer_update(buffers->lighting_uniform_buffer, 0, lighting_settings.size() * sizeof(LightingSettings), lighting_settings.ptr());
+		if (!baked_light_grids.is_empty()) {
+			RD::get_singleton()->buffer_update(buffers->lighting_uniform_buffer, offsetof(LightingUBO, grids), baked_light_grids.size() * sizeof(BakedLightGrid), baked_light_grids.ptr());
+		}
+		while (baked_light_textures.size() < int(MAX_BAKED_LIGHTS) * RendererGaussianSplatStorage::BAKED_LIGHT_TEXTURE_MAX) {
+			baked_light_textures.push_back(TextureStorage::get_singleton()->texture_rd_get_default(TextureStorage::DEFAULT_RD_TEXTURE_3D_BLACK));
+		}
 	}
 
 	const State state = {};
 	RD::get_singleton()->buffer_update(buffers->state_buffer, 0, sizeof(State), &state);
 
-	const LightingMode lighting_mode = _get_lighting_mode(use_lighting, use_unlit_color);
+	const LightingMode lighting_mode = use_lighting ? LIGHTING_MODE_ENABLED : LIGHTING_MODE_DISABLED;
 	RID project_shader = project.shader.version_get_shader(project.shader_version, lighting_mode);
 	RID setup_shader = bin.shader.version_get_shader(bin.shader_version, BIN_MODE_SETUP);
 	ERR_FAIL_COND(project_shader.is_null() || setup_shader.is_null());
@@ -535,7 +556,6 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	for (const Batch &batch : batches) {
 		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, batch.gaussian_splat->splat_buffer);
 		RD::Uniform u_sh(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, batch.gaussian_splat->sh_buffer);
-		RD::Uniform u_baked_light(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, batch.baked_light_buffer.is_valid() ? batch.baked_light_buffer : MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 
 		const Vector3 camera_position = batch.model_view.affine_inverse().origin;
 
@@ -548,12 +568,11 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		push_constant.sh_degree = batch.gaussian_splat->sh_degree;
 		push_constant.sh_stride = RendererGaussianSplatStorage::get_sh_stride(batch.gaussian_splat->sh_degree) / sizeof(uint32_t);
 		push_constant.lighting_index = batch.lighting_index;
-		push_constant.captured_light[0] = batch.captured_light.r;
-		push_constant.captured_light[1] = batch.captured_light.g;
-		push_constant.captured_light[2] = batch.captured_light.b;
-		push_constant.baked_light_energy = batch.baked_light_energy;
+		push_constant.captured_light[0] = use_lighting ? 1.0f : batch.captured_light.r;
+		push_constant.captured_light[1] = use_lighting ? 1.0f : batch.captured_light.g;
+		push_constant.captured_light[2] = use_lighting ? 1.0f : batch.captured_light.b;
 
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_baked_light), 1);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh), 1);
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ProjectPushConstant));
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, batch.gaussian_splat->count, 1, 1);
 	}
@@ -585,14 +604,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
 	}
 	RID color = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR);
-	RID unlit_color;
 	RID surface;
-	if (use_lighting && use_unlit_color) {
-		if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_UNLIT_COLOR)) {
-			render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_UNLIT_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
-		}
-		unlit_color = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_UNLIT_COLOR);
-	}
 	if (use_lighting) {
 		if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE)) {
 			render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_SURFACE, RD::DATA_FORMAT_R32_UINT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
@@ -601,12 +613,23 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	}
 	// Reflection probes have their own depth buffer.
 	const RID depth = p_render_data->reflection_probe.is_valid() ? light_storage->reflection_probe_instance_get_depth_texture(p_render_data->reflection_probe) : render_buffers->get_depth_texture();
-	_raster(buffers, depth, color, unlit_color, surface, size);
+	_raster(buffers, depth, color, surface, size);
 
 	RENDER_TIMESTAMP(use_lighting ? "Light and Composite Splats" : "Composite Splats");
-	_composite(buffers, p_render_data, p_shadow_sampler, color, unlit_color, surface, p_dest_framebuffer);
+	RID normals;
+	if (use_lighting) {
+		normals = TextureStorage::get_singleton()->texture_rd_get_default(TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+		if (use_surface_shading) {
+			if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_NORMALS)) {
+				render_buffers->create_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_NORMALS, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, (size + Size2i(NORMAL_SCALE - 1, NORMAL_SCALE - 1)) / NORMAL_SCALE);
+			}
+			normals = render_buffers->get_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_GAUSSIAN_SPLAT_NORMALS);
+			_composite(buffers, p_render_data, p_shadow_sampler, color, surface, RID(), baked_light_textures, FramebufferCacheRD::get_singleton()->get_cache(normals));
+		}
+	}
+	_composite(buffers, p_render_data, p_shadow_sampler, color, surface, normals, baked_light_textures, p_dest_framebuffer);
 	if (p_resolved_framebuffer.is_valid()) {
-		_composite(buffers, p_render_data, p_shadow_sampler, color, unlit_color, surface, p_resolved_framebuffer);
+		_composite(buffers, p_render_data, p_shadow_sampler, color, surface, normals, baked_light_textures, p_resolved_framebuffer);
 	}
 
 	RENDER_TIMESTAMP("< Gaussian Splats");
@@ -617,7 +640,6 @@ GaussianSplats::GaussianSplats(uint32_t p_max_directional_lights) {
 	Vector<String> lighting_modes;
 	lighting_modes.push_back("");
 	lighting_modes.push_back("\n#define USE_LIGHTING\n");
-	lighting_modes.push_back("\n#define USE_LIGHTING\n#define USE_UNLIT_COLOR\n");
 
 	project.shader.initialize(lighting_modes);
 	project.shader_version = project.shader.version_create();
@@ -668,15 +690,19 @@ GaussianSplats::GaussianSplats(uint32_t p_max_directional_lights) {
 	blend_state.attachments.push_back(blend_attachment);
 
 	String composite_defines = "\n#define MAX_VIEWS " + itos(RendererSceneRender::MAX_RENDER_VIEWS) + "\n";
+	composite_defines += "\n#define MAX_BAKED_LIGHTS " + itos(MAX_BAKED_LIGHTS) + "\n";
 	composite_defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(p_max_directional_lights) + "\n";
 #ifdef REAL_T_IS_DOUBLE
 	composite_defines += "\n#define USE_DOUBLE_PRECISION\n";
 #endif
-	composite.shader.initialize(lighting_modes, composite_defines);
+	Vector<String> composite_modes = lighting_modes;
+	composite_modes.push_back("\n#define USE_LIGHTING\n#define MODE_NORMALS\n");
+	composite.shader.initialize(composite_modes, composite_defines);
 	composite.shader_version = composite.shader.version_create();
 	for (int i = 0; i < LIGHTING_MODE_MAX; i++) {
 		composite.pipelines[i].setup(composite.shader.version_get_shader(composite.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
 	}
+	composite.pipelines[COMPOSITE_MODE_NORMALS].setup(composite.shader.version_get_shader(composite.shader_version, COMPOSITE_MODE_NORMALS), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
 }
 
 GaussianSplats::~GaussianSplats() {

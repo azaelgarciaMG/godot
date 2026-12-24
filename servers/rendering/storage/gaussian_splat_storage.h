@@ -34,6 +34,7 @@
 #include "core/math/color.h"
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
+#include "core/math/vector3i.h"
 #include "core/templates/paged_array.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
@@ -125,6 +126,32 @@ public:
 		return uint32_t(CLAMP(int(Math::round(normalized * SH_QUANTIZED_MAX)), -SH_QUANTIZED_MAX, SH_QUANTIZED_MAX) + SH_QUANTIZED_MAX);
 	}
 
+	// Baked light is a grid of cells, which is transformed from the unit cube. There are several textures, one
+	// after the other. All of them have 4 bytes per cell, and those of indirect light have half the resolution:
+	// - Light that comes straight from lights, as RGBE9995. This is what a surface facing it receives.
+	// - Average direction towards that light for each color channel, along the axes of the grid and as signed
+	//   normalized values. It's shorter than 1 when light comes from different directions.
+	// - Light reflected by surfaces, as RGBE9995. This is the average of what surfaces facing any direction receive.
+	// - Average direction towards that light.
+	enum BakedLightTexture {
+		BAKED_LIGHT_TEXTURE_DIRECT,
+		BAKED_LIGHT_TEXTURE_DIRECT_DIRECTION_RED,
+		BAKED_LIGHT_TEXTURE_DIRECT_DIRECTION_GREEN,
+		BAKED_LIGHT_TEXTURE_DIRECT_DIRECTION_BLUE,
+		BAKED_LIGHT_TEXTURE_INDIRECT,
+		BAKED_LIGHT_TEXTURE_INDIRECT_DIRECTION,
+		BAKED_LIGHT_TEXTURE_MAX,
+	};
+
+	static Vector3i get_indirect_light_size(const Vector3i &p_size) {
+		return Vector3i((p_size.x + 1) / 2, (p_size.y + 1) / 2, (p_size.z + 1) / 2);
+	}
+
+	static uint64_t get_baked_light_size(const Vector3i &p_size) {
+		const Vector3i indirect_size = get_indirect_light_size(p_size);
+		return (uint64_t(p_size.x) * p_size.y * p_size.z * BAKED_LIGHT_TEXTURE_INDIRECT + uint64_t(indirect_size.x) * indirect_size.y * indirect_size.z * (BAKED_LIGHT_TEXTURE_MAX - BAKED_LIGHT_TEXTURE_INDIRECT)) * sizeof(uint32_t);
+	}
+
 	virtual RID gaussian_splat_allocate() { return RID(); }
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
@@ -137,8 +164,7 @@ public:
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
-	// One value per splat, packed as RGBE9995. Ignored if the number of splats doesn't match.
-	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Vector<uint8_t> &p_baked_light) {}
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

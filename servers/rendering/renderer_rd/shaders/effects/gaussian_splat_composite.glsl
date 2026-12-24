@@ -38,17 +38,33 @@ view;
 struct LightingSettings {
 	float scene_light_energy;
 	uint layer_mask;
-	uint skip_static_lights; // They are part of the baked light.
+	uint baked_light; // Index of the grid plus 1, or 0 if there is none. It includes static lights.
 	float surface_shading; // How much light depends on the direction that surfaces face.
+	vec3 captured_light; // Multiplies the color.
+	float pad;
+};
+
+// Must match GaussianSplats::BakedLightGrid.
+struct BakedLightGrid {
+	mat4 view_to_grid; // To the unit cube.
+	vec3 extents;
+	float normal_offset; // How far in front of the surface light is taken from.
+	vec3 indirect_scale; // From texture coordinates of direct light to those of indirect light.
+	float pad;
 };
 
 layout(set = 0, binding = 3, std140) uniform Lighting {
 	LightingSettings data[MAX_LIGHTING_SETTINGS];
+	BakedLightGrid grids[MAX_BAKED_LIGHTS];
 }
 lighting;
 
-#ifdef USE_UNLIT_COLOR
-layout(set = 0, binding = 4) uniform sampler2D source_unlit_color;
+// See RendererGaussianSplatStorage for what each of them has.
+#define BAKED_LIGHT_TEXTURES 6
+layout(set = 0, binding = 5) uniform texture3D baked_light_textures[MAX_BAKED_LIGHTS * BAKED_LIGHT_TEXTURES];
+
+#ifndef MODE_NORMALS
+layout(set = 0, binding = 6) uniform sampler2D source_normals;
 #endif
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -99,6 +115,15 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+// Normals are estimated at half the resolution. Each of them belongs to the first of the pixels it covers.
+#define NORMAL_SCALE 2
+
+#ifdef MODE_NORMALS
+vec2 frag_coord = floor(gl_FragCoord.xy) * float(NORMAL_SCALE) + 0.5;
+#else
+vec2 frag_coord = gl_FragCoord.xy;
+#endif
+
 // The order of lights in the cluster buffer, see ClusterBuilderRD::ElementType.
 #define LIGHT_TYPE_OMNI 0
 #define LIGHT_TYPE_SPOT 1
@@ -115,7 +140,7 @@ float quick_hash(vec2 pos) {
 }
 
 mat2 get_disk_rotation() {
-	float r = quick_hash(gl_FragCoord.xy + vec2(scene_data_block.data.taa_frame_count * 5.588238)) * M_TAU;
+	float r = quick_hash(frag_coord + vec2(scene_data_block.data.taa_frame_count * 5.588238)) * M_TAU;
 	float sr = sin(r);
 	float cr = cos(r);
 	return mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -327,7 +352,7 @@ vec3 get_area_light(LightData p_light, vec3 p_position, vec3 p_normal, float p_s
 }
 
 bool affects_splats(uint p_light_mask, uint p_bake_mode, LightingSettings p_settings) {
-	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.skip_static_lights == 0 || p_bake_mode != LIGHT_BAKE_STATIC);
+	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.baked_light == 0 || p_bake_mode != LIGHT_BAKE_STATIC);
 }
 
 // Whether a light can reach a position, without considering shadows.
@@ -351,7 +376,7 @@ bool has_scene_light(vec3 p_position, LightingSettings p_settings) {
 		}
 	}
 
-	uvec2 cluster_position = uvec2(gl_FragCoord.xy) >> params.cluster_shift;
+	uvec2 cluster_position = uvec2(frag_coord) >> params.cluster_shift;
 	uint cluster_offset = (params.cluster_width * cluster_position.y + cluster_position.x) * (params.max_cluster_element_count_div_32 + 32);
 	uint cluster_z = uint(clamp((-p_position.z / scene_data_block.data.z_far) * 32.0, 0.0, 31.0));
 
@@ -404,7 +429,7 @@ vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, Li
 		light += directional_lights.data[i].color * (directional_lights.data[i].energy / M_PI * incidence);
 	}
 
-	uvec2 cluster_position = uvec2(gl_FragCoord.xy) >> params.cluster_shift;
+	uvec2 cluster_position = uvec2(frag_coord) >> params.cluster_shift;
 	uint cluster_offset = (params.cluster_width * cluster_position.y + cluster_position.x) * (params.max_cluster_element_count_div_32 + 32);
 	uint cluster_z = uint(clamp((-p_position.z / scene_data_block.data.z_far) * 32.0, 0.0, 31.0));
 
@@ -443,12 +468,18 @@ vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, Li
 	return light;
 }
 
-vec3 get_view_position(float p_distance) {
-	vec4 position = view.data.inv_projection * vec4(gl_FragCoord.xy / view.data.half_size - 1.0, 1.0, 1.0);
+vec3 get_view_position(vec2 p_coord, float p_distance) {
+	vec4 position = view.data.inv_projection * vec4(p_coord / view.data.half_size - 1.0, 1.0, 1.0);
 	position.xyz /= position.w;
 	bool orthogonal = view.data.projection[2][3] == 0.0;
 	return orthogonal ? vec3(position.xy, -p_distance) : normalize(position.xyz) * p_distance;
 }
+
+bool needs_normal(vec3 p_position, LightingSettings p_settings) {
+	return p_settings.surface_shading > 0.0 && (p_settings.baked_light != 0 || has_scene_light(p_position, p_settings));
+}
+
+#ifdef MODE_NORMALS
 
 // Splats don't have normals, and their shortest axis isn't a good replacement. Instead, this fits a plane to the
 // surface around the pixel, which evens out bumps between splats.
@@ -494,7 +525,7 @@ float get_plane_weight(vec3 p_sample, vec3 p_origin, vec2 p_slope, float p_toler
 // Returns the normal in view space, and how reliable it is.
 vec4 estimate_normal(float p_distance) {
 	bool orthogonal = view.data.projection[2][3] == 0.0;
-	ivec2 pixel = ivec2(gl_FragCoord.xy);
+	ivec2 pixel = ivec2(frag_coord);
 	float center = get_planar_depth(pixel, p_distance, orthogonal);
 	if (center <= 0.0) {
 		return vec4(0.0);
@@ -574,13 +605,105 @@ vec4 estimate_normal(float p_distance) {
 	if (orthogonal) {
 		normal = vec3(gradient, 1.0);
 	} else {
-		vec2 ray = (gl_FragCoord.xy / view.data.half_size - 1.0 + view.data.projection[2].xy) / vec2(view.data.projection[0][0], view.data.projection[1][1]);
+		vec2 ray = (frag_coord / view.data.half_size - 1.0 + view.data.projection[2].xy) / vec2(view.data.projection[0][0], view.data.projection[1][1]);
 		normal = vec3(-gradient, origin.z + dot(-origin.xy, slope) - dot(gradient, ray));
 	}
 	return vec4(normalize(normal), smoothstep(0.1, 0.3, weight_sum / float(NORMAL_SAMPLES)));
 }
 
+#else
+
+// Averages the normals around the pixel that belong to the same surface.
+vec4 get_normal(vec3 p_position) {
+	ivec2 pixel = ivec2(frag_coord);
+	ivec2 base = pixel / NORMAL_SCALE;
+	vec2 blend = vec2(pixel - base * NORMAL_SCALE) / float(NORMAL_SCALE);
+	ivec2 last = textureSize(source_normals, 0) - 1;
+
+	vec4 sum = vec4(0.0);
+	float weight_sum = 0.0;
+	for (int i = 0; i < 4; i++) {
+		ivec2 offset = ivec2(i & 1, i >> 1);
+		vec2 blend_weights = mix(1.0 - blend, blend, bvec2(offset));
+		float weight = blend_weights.x * blend_weights.y;
+		ivec2 source = base + offset;
+		if (weight <= 0.0 || any(greaterThan(source, last))) {
+			continue;
+		}
+		vec4 normal = texelFetch(source_normals, source, 0);
+		if (normal.w <= 0.0) {
+			continue;
+		}
+		ivec2 source_pixel = source * NORMAL_SCALE;
+		vec3 source_position = get_view_position(vec2(source_pixel) + 0.5, uintBitsToFloat(texelFetch(source_surface, source_pixel, 0).r));
+		// How far the pixel is from the surface, relative to the distance to the camera.
+		float error = dot(normal.xyz, p_position - source_position) / (length(p_position) * 0.005);
+		weight /= 1.0 + error * error;
+		sum += vec4(normal.xyz, normal.w) * weight;
+		weight_sum += weight;
+	}
+	return weight_sum > 0.0 ? vec4(normalize(sum.xyz), sum.w / weight_sum) : vec4(0.0);
+}
+
+vec4 sample_baked_light(uint p_texture, vec3 p_coord) {
+	return textureLod(sampler3D(baked_light_textures[p_texture], linear_sampler_with_mipmaps), p_coord, 0.0);
+}
+
+vec3 get_baked_light(uint p_index, vec3 p_position, vec4 p_normal, float p_surface_shading) {
+	BakedLightGrid grid = lighting.grids[p_index];
+
+	// The camera is always in front of the surface, which has to be enough if the normal isn't known.
+	bool orthogonal = view.data.projection[2][3] == 0.0;
+	vec3 to_camera = orthogonal ? vec3(0.0, 0.0, 1.0) : -normalize(p_position);
+	vec3 offset = normalize(mix(to_camera, p_normal.xyz, p_normal.w)) * grid.normal_offset;
+	vec3 coord = (grid.view_to_grid * vec4(p_position + offset, 1.0)).xyz;
+	vec3 indirect_coord = coord * grid.indirect_scale;
+
+	// The index has to be the same for all pixels, so go through all of them.
+	vec3 direct = vec3(0.0);
+	mat3 direct_directions = mat3(0.0);
+	vec3 indirect = vec3(0.0);
+	vec3 indirect_direction = vec3(0.0);
+	for (uint i = 0; i < MAX_BAKED_LIGHTS; i++) {
+		if (i == p_index) {
+			direct = sample_baked_light(i * BAKED_LIGHT_TEXTURES, coord).rgb;
+			for (uint j = 0; j < 3; j++) {
+				direct_directions[j] = sample_baked_light(i * BAKED_LIGHT_TEXTURES + 1 + j, coord).xyz;
+			}
+			indirect = sample_baked_light(i * BAKED_LIGHT_TEXTURES + 4, indirect_coord).rgb;
+			indirect_direction = sample_baked_light(i * BAKED_LIGHT_TEXTURES + 5, indirect_coord).xyz;
+			break;
+		}
+	}
+
+	// Light that comes from a single direction depends on the angle to it. What comes from everywhere reaches
+	// a surface with a quarter of the strength on average.
+	float shading = p_surface_shading * p_normal.w;
+	vec3 normal = mat3(grid.view_to_grid) * p_normal.xyz * grid.extents;
+	vec3 spread = max(1.0 - vec3(length(direct_directions[0]), length(direct_directions[1]), length(direct_directions[2])), 0.0);
+	direct *= mix(vec3(1.0), max(normal * direct_directions, 0.0) + 0.25 * spread, shading);
+	indirect *= max(1.0 + 2.0 * shading * dot(normal, indirect_direction), 0.0);
+	return direct + indirect;
+}
+
+#endif // MODE_NORMALS
+
 #endif // USE_LIGHTING
+
+#ifdef MODE_NORMALS
+
+void main() {
+	frag_color = vec4(0.0);
+
+	uint surface = texelFetch(source_surface, ivec2(frag_coord), 0).r;
+	float surface_distance = uintBitsToFloat(surface);
+	LightingSettings settings = lighting.data[surface & LIGHTING_INDEX_MASK];
+	if (settings.scene_light_energy > 0.0 && needs_normal(get_view_position(frag_coord, surface_distance), settings)) {
+		frag_color = estimate_normal(surface_distance);
+	}
+}
+
+#else
 
 void main() {
 	vec4 color = texelFetch(source_color, ivec2(gl_FragCoord.xy), 0);
@@ -593,22 +716,22 @@ void main() {
 #ifdef USE_LIGHTING
 	uint surface = texelFetch(source_surface, ivec2(gl_FragCoord.xy), 0).r;
 	LightingSettings settings = lighting.data[surface & LIGHTING_INDEX_MASK];
+	vec3 light = settings.captured_light;
 	if (settings.scene_light_energy > 0.0) {
-#ifdef USE_UNLIT_COLOR
-		vec3 unlit_color = srgb_to_linear(texelFetch(source_unlit_color, ivec2(gl_FragCoord.xy), 0).rgb / color.a);
-#else
-		vec3 unlit_color = color.rgb;
-#endif
 		float surface_distance = uintBitsToFloat(surface);
-		vec3 position = get_view_position(surface_distance);
-		if (settings.surface_shading <= 0.0 || has_scene_light(position, settings)) {
-			vec4 normal = settings.surface_shading > 0.0 ? estimate_normal(surface_distance) : vec4(0.0);
-			vec3 light = settings.scene_light_energy * get_scene_light(position, normal.xyz, settings.surface_shading * normal.w, settings);
-			// Negative lights can't remove more than what is there.
-			color.rgb = max(color.rgb + unlit_color * light, vec3(0.0));
+		vec3 position = get_view_position(frag_coord, surface_distance);
+		vec4 normal = settings.surface_shading > 0.0 ? get_normal(position) : vec4(0.0);
+		vec3 scene_light = get_scene_light(position, normal.xyz, settings.surface_shading * normal.w, settings);
+		if (settings.baked_light != 0) {
+			scene_light += get_baked_light(settings.baked_light - 1, position, normal, settings.surface_shading);
 		}
+		light += scene_light * settings.scene_light_energy;
 	}
+	// Negative lights can't remove more than what is there.
+	color.rgb *= max(light, vec3(0.0));
 #endif
 
 	frag_color = vec4(color.rgb * color.a, color.a);
 }
+
+#endif // MODE_NORMALS

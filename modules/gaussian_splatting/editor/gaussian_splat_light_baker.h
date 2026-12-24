@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "gaussian_splat_tracer.h"
+
 #include "core/math/color.h"
 #include "core/math/transform_3d.h"
 #include "core/templates/local_vector.h"
@@ -40,11 +42,16 @@ class Light3D;
 class Node;
 class StaticRaycaster;
 
-// Calculates the light that static lights add to each splat, including the shadows of static geometry.
+// Calculates the light that static lights add to a grid around the splats, including the shadows of static
+// geometry and optionally of the splats themselves, and light reflected by them.
 //
-// Lights work like in gaussian_splat_composite.glsl, so splats look the same after baking. The difference
-// is that light is averaged over the extents of each splat, and that shadows are traced. This makes them
-// as soft as the size of the light says.
+// Lights work like in gaussian_splat_composite.glsl, so splats look the same after baking. The difference is
+// that shadows are traced, which makes them as soft as the size of the light says. Only cells close to splats
+// have any light. The steps are:
+// - Splats are turned into a grid with their density, and another one with their color.
+// - Light that comes straight from lights is calculated for each cell, together with its direction.
+// - Rays in all directions look for the surfaces that each cell sees. They reflect the light of the cell in
+//   front of them, with the color of the splats. This repeats for each bounce.
 class GaussianSplatLightBaker {
 public:
 	// Returns whether to cancel.
@@ -79,30 +86,85 @@ private:
 		uint32_t shadow_caster_mask = 0;
 	};
 
-	// One way to pick a point of a splat and a point of a light.
+	// One way to pick a point of a splat or cell, and a point of a light.
 	struct Sample {
 		Vector3 deviation; // Follows a normal distribution.
+		Vector3 cell; // Between -0.5 and 0.5.
 		Vector2 light; // Between 0 and 1.
 	};
 
 	static constexpr uint32_t MIN_SAMPLES = 16; // Enough where nothing changes.
-	static constexpr uint32_t MAX_SAMPLES = 64;
-	static constexpr uint32_t SAMPLE_SETS = 64;
-	static constexpr uint32_t BLOCK_SIZE = 1024; // In splats.
-	static constexpr uint32_t BLOCKS_PER_STEP = 64;
+	static constexpr uint32_t MAX_SAMPLES = 256;
+	static constexpr uint32_t MAX_SAMPLES_HARD = 64; // For lights without a size, which have sharp shadows.
+	static constexpr float MAX_ERROR = 0.02f; // Of the visibility of the light, below it there is no need for more samples.
+	static constexpr uint32_t SAMPLE_SETS = 16;
+	static constexpr uint32_t BLOCK_SIZE = 256; // In cells.
+	static constexpr uint32_t BLOCKS_PER_STEP = 256;
+	// To look for light that is reflected once. A small lit area can be the only one, so it needs many of them.
+	static constexpr uint32_t DIRECTIONS = 512;
+	// To look for light that is reflected more often, which is similar everywhere.
+	static constexpr uint32_t BOUNCE_DIRECTIONS = 64;
+	static constexpr int SMOOTH_PASSES = 3;
+	// Cells that are less opaque than this are skipped when looking for surfaces.
+	static constexpr float MIN_DENSITY = 0.001f;
+	static constexpr uint32_t MAX_CELLS = 1 << 24;
+	static constexpr int MAX_AXIS_CELLS = 1024;
+	// Surfaces are where the opacity along a cell is higher than this.
+	static constexpr float MIN_SURFACE_DENSITY = 0.05f;
+	// Cells this far away from surfaces have light. The renderer reads it at a distance.
+	static constexpr int SURFACE_MARGIN = 3;
+	// Rays start this many cells away, so that they don't hit the surface that they come from.
+	static constexpr float RAY_OFFSET = 1.5f;
+
+	struct DirectCell {
+		Vector3 light;
+		// For each color channel. These aren't normalized, the length is relative to the weight.
+		Vector3 directions[3];
+		Vector3 weights;
+	};
+
+	struct IndirectCell {
+		Vector3 light;
+		Vector3 direction;
+		float weight = 0.0f;
+	};
+
+	// What a cell sees in some direction.
+	struct Hit {
+		uint32_t albedo = 0; // As RGBE9995.
+		uint32_t cell = 0; // The one with the indirect light that gets reflected.
+	};
 
 	GaussianSplat3D *node = nullptr;
-	Transform3D transform;
-	const Vector<uint8_t> *packed_splats = nullptr;
-	uint32_t splat_count = 0;
+	bool splat_shadows = false;
+
+	AABB bounds;
+	float cell_size = 0.0f;
+	Vector3i size;
+	Vector3i indirect_size;
+	LocalVector<float> density; // Per cell, how opaque it is per unit of distance.
+	LocalVector<uint8_t> empty_distances; // Per cell, how many cells away the closest one that isn't empty is.
+	LocalVector<Color> colors; // Per indirect cell. The alpha is the weight.
+	LocalVector<uint32_t> active_cells;
+	LocalVector<uint32_t> active_indirect_cells;
+	LocalVector<DirectCell> direct; // Per active cell.
+	LocalVector<int32_t> direct_indices; // Per cell, -1 if it isn't active.
+	LocalVector<IndirectCell> indirect; // Per active indirect cell.
+	LocalVector<IndirectCell> reflected; // Same, but only what is reflected once.
+	LocalVector<IndirectCell> next_indirect;
+	LocalVector<float> smooth_weights; // Per active indirect cell, how much others can use of it.
+	LocalVector<int32_t> indirect_indices;
+	LocalVector<Hit> hits; // For each of the bounce directions of each active indirect cell.
+	GaussianSplatTracer tracer;
 
 	LocalVector<Light> lights;
 	Ref<StaticRaycaster> raycaster;
 	LocalVector<uint32_t> caster_layers;
 	LocalVector<Sample> samples;
-	LocalVector<Vector3> result;
 
 	const Light *current_light = nullptr;
+	const LocalVector<IndirectCell> *smooth_source = nullptr;
+	LocalVector<IndirectCell> smooth_result;
 	uint32_t first_block = 0;
 
 	void _add_light(Light3D *p_light);
@@ -114,11 +176,38 @@ private:
 	static float _get_form_factor(const Vector3 (&p_corners)[4], const Vector3 &p_normal);
 	// Light reaching a point if there is nothing in between, and the ray to test for that.
 	Vector3 _get_light(const Light &p_light, const Vector3 &p_position, const Vector2 &p_sample, Vector3 &r_ray, float &r_ray_length) const;
-	void _bake_block(uint32_t p_index, void *p_userdata);
+
+	static uint32_t _get_index(const Vector3i &p_cell, const Vector3i &p_size) { return (uint32_t(p_cell.z) * p_size.y + p_cell.y) * p_size.x + p_cell.x; }
+	static Vector3i _get_cell(uint32_t p_index, const Vector3i &p_size) { return Vector3i(p_index % p_size.x, p_index / p_size.x % p_size.y, p_index / p_size.x / p_size.y); }
+	// Returns whether it's inside of the grid.
+	bool _find_cell(const Vector3 &p_position, Vector3i &r_cell) const;
+	float _get_density(const Vector3i &p_cell) const;
+
+	// Replaces cells without a weight, which is the alpha, by the average of the closest ones that have it.
+	static void _fill_empty_cells(LocalVector<Color> &r_cells, const Vector3i &p_size);
+
+	bool _create_grid();
+	void _find_active_cells();
+	void _find_empty_distances();
+	// Directions are evenly spread over a sphere, also if only the first ones are used. Each cell has other ones,
+	// because the same ones everywhere would result in visible patterns.
+	static Vector3 _get_direction(uint32_t p_cell, uint32_t p_index);
+	// Returns the light that comes straight from lights and is reflected there.
+	Vector3 _trace_hit(const Vector3 &p_from, const Vector3 &p_direction, Hit &r_hit) const;
+
+	void _bake_direct_block(uint32_t p_index, void *p_userdata);
+	void _find_hits_block(uint32_t p_index, void *p_userdata);
+	void _smooth_block(uint32_t p_index, void *p_userdata);
+	void _bake_indirect_block(uint32_t p_index, void *p_userdata);
+	void _smooth(LocalVector<IndirectCell> &r_cells);
+	// Returns false if it was canceled.
+	bool _run(void (GaussianSplatLightBaker::*p_method)(uint32_t, void *), uint32_t p_count, float p_from, float p_to, const String &p_description, StepFunction p_step, void *p_userdata);
 
 public:
 	// Returns null in case of an error, or without one if it was canceled.
 	Ref<GaussianSplatBakedLight> bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
 
 	int get_light_count() const { return lights.size(); }
+	// Can be larger than what was asked for, to not run out of memory.
+	float get_cell_size() const { return cell_size; }
 };

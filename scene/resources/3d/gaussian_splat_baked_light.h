@@ -36,23 +36,26 @@
 class GaussianSplatBakedLight : public Resource {
 	GDCLASS(GaussianSplatBakedLight, Resource);
 
+	Transform3D transform;
+	Vector3i size;
 	Vector<uint8_t> data;
 	uint32_t splats_hash = 0;
 
-	void _set_data(const Vector<uint8_t> &p_data);
-	void _set_splats_hash(uint32_t p_hash);
+	void _set_grid(const Dictionary &p_grid);
+	Dictionary _get_grid() const;
 
 protected:
 	static void _bind_methods();
 
 public:
-	// One value per splat, packed as RGBE9995. The hash is the one of the splats it was made for.
-	void set_data(const Vector<uint8_t> &p_data, uint32_t p_splats_hash);
-	const Vector<uint8_t> &get_data() const { return data; }
-
+	// The transform is from the unit cube to the node. See RendererGaussianSplatStorage for the layout of the
+	// data. The hash is the one of the splats that light was baked for.
+	Error set_grid(const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, uint32_t p_splats_hash);
+	Transform3D get_grid_transform() const { return transform; }
+	Vector3i get_grid_size() const { return size; }
+	const Vector<uint8_t> &get_grid_data() const { return data; }
 	uint32_t get_splats_hash() const { return splats_hash; }
-	bool is_made_for(const Ref<GaussianSplatData> &p_splats) const;
 
-	int get_splat_count() const;
-	Color get_splat_light(int p_index) const;
+	bool is_made_for(const Ref<GaussianSplatData> &p_splats) const;
+	Color get_light(const Vector3 &p_position) const;
 };

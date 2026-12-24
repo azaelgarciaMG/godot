@@ -107,7 +107,8 @@ float GaussianSplat3D::get_surface_shading() const {
 }
 
 void GaussianSplat3D::_update_baked_light() {
-	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() && baked_light->is_made_for(splats) ? baked_light->get_data() : Vector<uint8_t>());
+	const bool use = baked_light.is_valid() && baked_light->is_made_for(splats);
+	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), use ? baked_light->get_grid_transform() : Transform3D(), use ? baked_light->get_grid_size() : Vector3i(), use ? baked_light->get_grid_data() : Vector<uint8_t>());
 	update_configuration_warnings();
 }
 
@@ -134,6 +135,30 @@ Ref<GaussianSplatBakedLight> GaussianSplat3D::get_baked_light() const {
 	return baked_light;
 }
 
+void GaussianSplat3D::set_bake_cell_size(float p_size) {
+	bake_cell_size = MAX(p_size, 0.001f);
+}
+
+float GaussianSplat3D::get_bake_cell_size() const {
+	return bake_cell_size;
+}
+
+void GaussianSplat3D::set_bake_splat_shadows(bool p_enabled) {
+	bake_splat_shadows = p_enabled;
+}
+
+bool GaussianSplat3D::is_baking_splat_shadows() const {
+	return bake_splat_shadows;
+}
+
+void GaussianSplat3D::set_bake_bounces(int p_bounces) {
+	bake_bounces = CLAMP(p_bounces, 0, 16);
+}
+
+int GaussianSplat3D::get_bake_bounces() const {
+	return bake_bounces;
+}
+
 AABB GaussianSplat3D::get_aabb() const {
 	return splats.is_valid() ? splats->get_aabb() : AABB();
 }
@@ -146,6 +171,8 @@ PackedStringArray GaussianSplat3D::get_configuration_warnings() const {
 	}
 	if (splats.is_null()) {
 		warnings.push_back(RTR("Nothing is visible because no splats have been assigned. Import a Gaussian splat PLY file and assign it to the \"splats\" property."));
+	} else if (baked_light.is_valid() && baked_light->get_grid_data().is_empty()) {
+		warnings.push_back(RTR("The baked light is empty, or was baked with a previous version of the engine. Bake the lights again."));
 	} else if (baked_light.is_valid() && !baked_light->is_made_for(splats)) {
 		warnings.push_back(RTR("The baked light is ignored because it was made for different splats. Bake the lights again."));
 	}
@@ -172,6 +199,15 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_baked_light", "baked_light"), &GaussianSplat3D::set_baked_light);
 	ClassDB::bind_method(D_METHOD("get_baked_light"), &GaussianSplat3D::get_baked_light);
 
+	ClassDB::bind_method(D_METHOD("set_bake_cell_size", "size"), &GaussianSplat3D::set_bake_cell_size);
+	ClassDB::bind_method(D_METHOD("get_bake_cell_size"), &GaussianSplat3D::get_bake_cell_size);
+
+	ClassDB::bind_method(D_METHOD("set_bake_splat_shadows", "enabled"), &GaussianSplat3D::set_bake_splat_shadows);
+	ClassDB::bind_method(D_METHOD("is_baking_splat_shadows"), &GaussianSplat3D::is_baking_splat_shadows);
+
+	ClassDB::bind_method(D_METHOD("set_bake_bounces", "bounces"), &GaussianSplat3D::set_bake_bounces);
+	ClassDB::bind_method(D_METHOD("get_bake_bounces"), &GaussianSplat3D::get_bake_bounces);
+
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "splats", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatData::get_class_static()), "set_splats", "get_splats");
 
 	ADD_GROUP("Lighting", "");
@@ -180,4 +216,9 @@ void GaussianSplat3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scene_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_scene_light_energy", "get_scene_light_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_surface_shading", "get_surface_shading");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_light", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatBakedLight::get_class_static()), "set_baked_light", "get_baked_light");
+
+	ADD_GROUP("Bake", "bake_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bake_cell_size", PROPERTY_HINT_RANGE, "0.01,0.5,0.001,or_greater,suffix:m"), "set_bake_cell_size", "get_bake_cell_size");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_splat_shadows"), "set_bake_splat_shadows", "is_baking_splat_shadows");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "bake_bounces", PROPERTY_HINT_RANGE, "0,16,1"), "set_bake_bounces", "get_bake_bounces");
 }

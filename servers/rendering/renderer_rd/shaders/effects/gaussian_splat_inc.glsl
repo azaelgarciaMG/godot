@@ -60,10 +60,6 @@ float pack_lighting_index(float p_distance, uint p_index) {
 // What lights in the scene need to know about a splat, besides what is in ProjectedSplat.
 struct SplatSurface {
 	uint slope; // Change of the distance per pixel, as half floats.
-#ifdef USE_UNLIT_COLOR
-	uint color_rg; // Color without captured and baked light, as sRGB-encoded half floats.
-	uint color_b;
-#endif
 };
 
 vec3 srgb_to_linear(vec3 p_color) {

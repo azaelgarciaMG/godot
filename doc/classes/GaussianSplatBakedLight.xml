@@ -4,22 +4,22 @@
 		Contains the baked light of a [GaussianSplat3D].
 	</brief_description>
 	<description>
-		Contains the light that static lights add to each splat of a [GaussianSplat3D]. This resource is created by baking light in the editor, see [member GaussianSplat3D.baked_light]. It depends on the place of the node in the scene, so it can only be shared between nodes that have the same splats, transform and lights.
+		Contains the light that static lights add to a [GaussianSplat3D], as a 3D grid that covers the splats. Each cell has the light that arrives there and the average direction it comes from, separately for direct and reflected light. This resource is created by baking light in the editor, see [member GaussianSplat3D.baked_light]. It depends on the place of the node in the scene, so it can only be shared between nodes that have the same splats, transform and lights.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
-		<method name="get_splat_count" qualifiers="const">
-			<return type="int" />
+		<method name="get_grid_size" qualifiers="const">
+			<return type="Vector3i" />
 			<description>
-				Returns the number of splats that light was baked for.
+				Returns the number of cells along each axis, or zero if there is no baked light.
 			</description>
 		</method>
-		<method name="get_splat_light" qualifiers="const">
+		<method name="get_light" qualifiers="const">
 			<return type="Color" />
-			<param index="0" name="index" type="int" />
+			<param index="0" name="position" type="Vector3" />
 			<description>
-				Returns the light of a splat, as a linear color that can be larger than [code]1.0[/code].
+				Returns the direct and reflected light at a position in the local space of the [GaussianSplat3D], as a linear color that can be larger than [code]1.0[/code]. The result is only accurate near the splats, and positions outside of the grid use the closest cell.
 			</description>
 		</method>
 	</methods>

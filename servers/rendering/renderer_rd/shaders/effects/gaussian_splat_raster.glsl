@@ -60,11 +60,6 @@ splat_surfaces;
 layout(r32ui, set = 0, binding = 8) uniform restrict writeonly uimage2D dest_surface;
 #endif
 
-#ifdef USE_UNLIT_COLOR
-// Like the other color, but without captured and baked light.
-layout(rgba16f, set = 0, binding = 9) uniform restrict writeonly image2D dest_unlit_color;
-#endif
-
 layout(push_constant, std430) uniform Params {
 	uvec2 bin_grid;
 	uint bin_size; // In pixels.
@@ -77,9 +72,6 @@ params;
 shared ProjectedSplat batch[BATCH_SIZE];
 #ifdef USE_LIGHTING
 shared vec3 batch_surfaces[BATCH_SIZE]; // Depth value at the center, and how it changes per pixel.
-#endif
-#ifdef USE_UNLIT_COLOR
-shared uvec2 batch_unlit_colors[BATCH_SIZE];
 #endif
 shared uint batch_masks[SUBTILE_COUNT * MASK_WORDS]; // Splats of the batch that overlap each subtile.
 shared uint unfinished;
@@ -120,9 +112,6 @@ void main() {
 	float weight_sum = 0.0;
 	uint lighting_index = 0;
 #endif
-#ifdef USE_UNLIT_COLOR
-	vec3 unlit_color = vec3(0.0);
-#endif
 
 	for (uint batch_first = first; batch_first < last; batch_first += BATCH_SIZE) {
 		for (uint i = local_index; i < SUBTILE_COUNT * MASK_WORDS; i += INVOCATION_COUNT) {
@@ -144,9 +133,6 @@ void main() {
 				SplatSurface splat_surface = splat_surfaces.data[splat_index];
 				vec2 slope = unpackHalf2x16(splat_surface.slope) / SLOPE_SCALE;
 				batch_surfaces[local_index] = orthogonal ? vec3(1.0, slope) * splat.distance : vec3(1.0, -slope) / splat.distance;
-#endif
-#ifdef USE_UNLIT_COLOR
-				batch_unlit_colors[local_index] = uvec2(splat_surface.color_rg, splat_surface.color_b);
 #endif
 				for (uint i = 0; i < SUBTILE_COUNT; i++) {
 					vec2 subtile_center = (vec2(gl_WorkGroupID.xy * SUBTILES_PER_SIDE + uvec2(i % SUBTILES_PER_SIDE, i / SUBTILES_PER_SIDE)) + 0.5) * float(SUBTILE_SIZE);
@@ -198,9 +184,6 @@ void main() {
 					lighting_index = floatBitsToUint(batch[index].distance) & LIGHTING_INDEX_MASK;
 				}
 #endif
-#ifdef USE_UNLIT_COLOR
-				unlit_color += vec3(unpackHalf2x16(batch_unlit_colors[index].x), unpackHalf2x16(batch_unlit_colors[index].y).x) * weight;
-#endif
 
 				// Blended in the sRGB-encoded space splats are trained in.
 				color += vec3(unpackHalf2x16(batch[index].color_rg), color_ba.x) * (alpha * transmittance);
@@ -208,9 +191,6 @@ void main() {
 				if (transmittance < MAX_TRANSMITTANCE) {
 					// Fill in for the splats that are skipped, assuming that they have the same color.
 					color /= 1.0 - transmittance;
-#ifdef USE_UNLIT_COLOR
-					unlit_color /= 1.0 - transmittance;
-#endif
 					transmittance = 0.0;
 					finished = true;
 					break;
@@ -237,9 +217,6 @@ void main() {
 #ifdef USE_LIGHTING
 		float surface_distance = distance_sum / max(weight_sum, 1e-6);
 		imageStore(dest_surface, pixel, uvec4(floatBitsToUint(pack_lighting_index(surface_distance, lighting_index))));
-#endif
-#ifdef USE_UNLIT_COLOR
-		imageStore(dest_unlit_color, pixel, vec4(unlit_color, 1.0 - transmittance));
 #endif
 	}
 }

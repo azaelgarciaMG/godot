@@ -44,6 +44,10 @@ class GaussianSplat3D : public VisualInstance3D {
 	float scene_light_energy = 1.0;
 	float surface_shading = 0.0;
 
+	float bake_cell_size = 0.04;
+	bool bake_splat_shadows = false;
+	int bake_bounces = 3;
+
 	void _splats_changed();
 	void _update_baked_light();
 	void _update_lighting();
@@ -69,6 +73,15 @@ public:
 
 	void set_baked_light(const Ref<GaussianSplatBakedLight> &p_baked_light);
 	Ref<GaussianSplatBakedLight> get_baked_light() const;
+
+	void set_bake_cell_size(float p_size);
+	float get_bake_cell_size() const;
+
+	void set_bake_splat_shadows(bool p_enabled);
+	bool is_baking_splat_shadows() const;
+
+	void set_bake_bounces(int p_bounces);
+	int get_bake_bounces() const;
 
 	virtual AABB get_aabb() const override;
 	virtual PackedStringArray get_configuration_warnings() const override;

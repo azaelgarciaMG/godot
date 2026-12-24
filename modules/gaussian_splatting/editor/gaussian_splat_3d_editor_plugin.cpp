@@ -94,7 +94,7 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 	// to undo then, just like when baking other kinds of light, as the file was overwritten.
 	Ref<GaussianSplatBakedLight> loaded = ResourceCache::get_ref(p_path);
 	if (loaded.is_valid()) {
-		loaded->set_data(baked_light->get_data(), baked_light->get_splats_hash());
+		loaded->set_grid(baked_light->get_grid_transform(), baked_light->get_grid_size(), baked_light->get_grid_data(), baked_light->get_splats_hash());
 		baked_light = loaded;
 	} else {
 		baked_light->set_path(p_path, true);
@@ -108,7 +108,12 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 		undo_redo->commit_action();
 	}
 
-	EditorToaster::get_singleton()->popup_str(vformat(TTRN("Baked %d light.", "Baked %d lights.", baker.get_light_count()), baker.get_light_count()));
+	const String message = vformat(TTRN("Baked %d light.", "Baked %d lights.", baker.get_light_count()), baker.get_light_count()) + " " + vformat(TTR("It uses %s of video memory."), String::humanize_size(baked_light->get_grid_data().size()));
+	if (baker.get_cell_size() > node->get_bake_cell_size()) {
+		EditorToaster::get_singleton()->popup_str(message + " " + vformat(TTR("The cell size was increased to %s m, as the scene is too large for smaller cells."), String::num(baker.get_cell_size(), 3)), EditorToaster::SEVERITY_WARNING);
+	} else {
+		EditorToaster::get_singleton()->popup_str(message);
+	}
 }
 
 void GaussianSplat3DEditorPlugin::edit(Object *p_object) {
@@ -129,7 +134,7 @@ GaussianSplat3DEditorPlugin::GaussianSplat3DEditorPlugin() {
 	bake->set_theme_type_variation(SceneStringName(FlatButton));
 	bake->set_button_icon(EditorNode::get_singleton()->get_editor_theme()->get_icon(SNAME("Bake"), EditorStringName(EditorIcons)));
 	bake->set_text(TTR("Bake Light"));
-	bake->set_tooltip_text(TTR("Bakes the lights with a static bake mode, so that lighting the splats doesn't cost anything while the project is running."));
+	bake->set_tooltip_text(TTR("Bakes the lights with a static bake mode, so that the cost of lighting the splats doesn't depend on how many there are."));
 	bake->hide();
 	bake->connect(SceneStringName(pressed), callable_mp(this, &GaussianSplat3DEditorPlugin::_bake_pressed));
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, bake);

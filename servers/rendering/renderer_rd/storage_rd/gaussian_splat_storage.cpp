@@ -116,9 +116,7 @@ RID GaussianSplatStorage::gaussian_splat_instance_create(RID p_gaussian_splat) {
 void GaussianSplatStorage::gaussian_splat_instance_free(RID p_instance) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
-	if (instance->baked_light_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(instance->baked_light_buffer);
-	}
+	_clear_baked_light(instance);
 	instance_owner.free(p_instance);
 }
 
@@ -142,21 +140,50 @@ void GaussianSplatStorage::gaussian_splat_instance_set_lighting(RID p_instance, 
 	instance->surface_shading = p_surface_shading;
 }
 
-void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, const Vector<uint8_t> &p_baked_light) {
+void GaussianSplatStorage::_clear_baked_light(Instance *p_instance) {
+	for (RID &texture : p_instance->baked_light_textures) {
+		if (texture.is_valid()) {
+			RD::get_singleton()->free_rid(texture);
+			texture = RID();
+		}
+	}
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
-	ERR_FAIL_COND(p_baked_light.size() % sizeof(uint32_t) != 0);
 
-	if (instance->baked_light_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(instance->baked_light_buffer);
-		instance->baked_light_buffer = RID();
+	_clear_baked_light(instance);
+	if (p_data.is_empty()) {
+		return;
 	}
-	instance->baked_light_count = 0;
 
-	if (!p_baked_light.is_empty()) {
-		instance->baked_light_buffer = RD::get_singleton()->storage_buffer_create(p_baked_light.size(), p_baked_light);
-		ERR_FAIL_COND_MSG(instance->baked_light_buffer.is_null(), "Unable to allocate video memory for the baked light of Gaussian splats.");
-		instance->baked_light_count = p_baked_light.size() / sizeof(uint32_t);
+	ERR_FAIL_COND(p_size.x <= 0 || p_size.y <= 0 || p_size.z <= 0);
+	ERR_FAIL_COND_MSG(uint64_t(p_data.size()) != get_baked_light_size(p_size), vformat("Expected %d bytes of baked light, got %d.", get_baked_light_size(p_size), p_data.size()));
+	const uint64_t max_size = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURE_SIZE_3D);
+	ERR_FAIL_COND_MSG(uint64_t(p_size[p_size.max_axis_index()]) > max_size, vformat("The baked light of Gaussian splats is too large for this GPU, which only supports 3D textures of up to %d pixels. Bake it again with larger cells.", max_size));
+
+	instance->baked_light_transform = p_transform;
+	instance->baked_light_size = p_size;
+
+	int64_t offset = 0;
+	for (int i = 0; i < BAKED_LIGHT_TEXTURE_MAX; i++) {
+		const Vector3i size = i < BAKED_LIGHT_TEXTURE_INDIRECT ? p_size : get_indirect_light_size(p_size);
+		const bool is_direction = i != BAKED_LIGHT_TEXTURE_DIRECT && i != BAKED_LIGHT_TEXTURE_INDIRECT;
+		RD::TextureFormat format;
+		format.format = is_direction ? RD::DATA_FORMAT_R8G8B8A8_SNORM : RD::DATA_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+		format.texture_type = RD::TEXTURE_TYPE_3D;
+		format.width = size.x;
+		format.height = size.y;
+		format.depth = size.z;
+		format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT;
+		const int64_t byte_count = int64_t(size.x) * size.y * size.z * sizeof(uint32_t);
+		instance->baked_light_textures[i] = RD::get_singleton()->texture_create(format, RD::TextureView(), { p_data.slice(offset, offset + byte_count) });
+		if (instance->baked_light_textures[i].is_null()) {
+			_clear_baked_light(instance);
+			ERR_FAIL_MSG("Unable to allocate video memory for the baked light of Gaussian splats.");
+		}
+		offset += byte_count;
 	}
 }
 
