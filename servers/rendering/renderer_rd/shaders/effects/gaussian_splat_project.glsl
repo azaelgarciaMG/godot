@@ -273,9 +273,12 @@ void main() {
 	if (baked_normal != 0) {
 		vec3 normal = unpack_normal(baked_normal);
 		normal = normalize(vec3(dot(params.model_view[0].xyz, normal), dot(params.model_view[1].xyz, normal), dot(params.model_view[2].xyz, normal)));
-		// Normals of thin objects can be those of the other side, so mirror what faces away from the camera.
+		// Normals of thin objects can be those of the other side, so reverse what faces away from the camera.
+		// Close to the silhouette the side is right, but the normal isn't exact, so mirror it instead.
 		vec3 away = orthogonal ? vec3(0.0, 0.0, -1.0) : view_position / view_distance;
-		normal -= 2.0 * max(dot(normal, away), 0.0) * away;
+		float facing_away = dot(normal, away);
+		vec3 mirrored_normal = normal - 2.0 * max(facing_away, 0.0) * away;
+		normal = mix(mirrored_normal, -normal, smoothstep(0.1, 0.3, facing_away));
 		surface.normal = pack_normal(normal);
 	}
 #endif
