@@ -5,6 +5,7 @@
 	</brief_description>
 	<description>
 		Contains a 3D Gaussian splat cloud, for use in a [GaussianSplat3D] node. This resource is created by importing a Gaussian splat PLY file, see [ResourceImporterGaussianSplat]. Baking light in the editor creates a new one from it, which has the light in its colors, see [method has_baked_light].
+		When saved as a [code].gsplat[/code] file, splats are streamed. Only those that matter for the current view are in memory, see [member ProjectSettings.rendering/gaussian_splatting/streaming/memory_budget_mb]. In other files, or as part of a scene, all of them are always loaded.
 	</description>
 	<tutorials>
 	</tutorials>

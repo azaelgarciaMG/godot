@@ -30,25 +30,32 @@
 
 #pragma once
 
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "servers/rendering/storage/gaussian_splat_storage.h"
+#include "servers/rendering/storage/gaussian_splat_streaming.h"
 #include "servers/rendering/storage/utilities.h"
 
 namespace RendererRD {
 
+// Splats that come from a file share a pool of video memory, which only has the chunks that are needed at the moment.
+// Others have their own buffers, with everything in them.
 class GaussianSplatStorage : public RendererGaussianSplatStorage {
 public:
 	struct GaussianSplat {
 		uint32_t count = 0;
 		int sh_degree = 0;
-		RID splat_buffer;
-		RID sh_buffer;
-		RID paint_buffer; // Null if there is no baked light in their colors.
+		bool has_paint = false; // There is baked light in their colors.
 		bool paint_has_normals = false;
 		AABB aabb;
-		LocalVector<Chunk> chunks;
 		Dependency dependency;
+		Ref<GaussianSplatStream> stream;
+		// Not used for streams.
+		RID splat_buffer;
+		RID sh_buffer;
+		RID paint_buffer;
+		LocalVector<Chunk> chunks;
 	};
 
 	struct Instance {
@@ -71,6 +78,57 @@ private:
 
 	void _clear_data(GaussianSplat *p_gaussian_splat);
 
+	// How long it takes for chunks to appear once they are loaded, in seconds.
+	static constexpr float STREAM_FADE_TIME = 0.25f;
+	static constexpr uint32_t MAX_STREAMED_CHUNKS = 256; // Per frame. This limits the time it takes to upload them.
+
+	// Has a slot of the same size for each chunk.
+	struct StreamPool {
+		uint32_t capacity = 0;
+		uint32_t sh_stride = 0; // The largest one.
+		bool has_paint = false;
+		RID splat_buffer;
+		RID sh_buffer;
+		RID paint_buffer;
+		LocalVector<uint32_t> free_slots;
+	} stream_pool;
+
+	struct StreamGroup {
+		Ref<GaussianSplatStream> stream;
+		uint32_t parent = 0;
+	};
+
+	struct StreamUpload {
+		uint32_t slot = 0;
+		uint32_t splat_count = 0;
+		const uint8_t *data = nullptr; // As in the file.
+		bool operator<(const StreamUpload &p_other) const { return slot < p_other.slot; }
+	};
+
+	LocalVector<Ref<GaussianSplatStream>> streams;
+	LocalVector<Ref<GaussianSplatStream>> new_streams; // Nothing of them is loaded yet.
+	LocalVector<StreamGroup> fading_groups;
+	LocalVector<GaussianSplatStreamingJob::View> stream_views; // Of the current frame.
+	LocalVector<GaussianSplatStreamingJob::View> last_stream_views; // That nothing else has to be loaded for.
+	GaussianSplatStreamingJob stream_job;
+	WorkerThreadPool::TaskID stream_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t last_stream_frame = UINT64_MAX;
+	uint64_t last_stream_ticks = 0;
+	uint32_t max_stream_capacity = UINT32_MAX; // Lower once there is no memory for more.
+
+	static void _run_stream_job(void *p_job);
+	void _finish_stream_job();
+	void _start_stream_job();
+	void _remove_stream(const Ref<GaussianSplatStream> &p_stream);
+	void _load_new_streams();
+	void _load_stream_chunk(const Ref<GaussianSplatStream> &p_stream, uint32_t p_chunk, const uint8_t *p_data, LocalVector<StreamUpload> &r_uploads);
+	void _unload_stream_group(const Ref<GaussianSplatStream> &p_stream, uint32_t p_parent);
+	void _unload_stream_groups(uint32_t p_chunk_count);
+	void _upload_stream_chunks(LocalVector<StreamUpload> &p_uploads, uint32_t p_sh_stride, bool p_has_paint);
+	void _update_stream_pool();
+	bool _resize_stream_pool(uint32_t p_capacity, uint32_t p_sh_stride, bool p_has_paint);
+	void _free_stream_pool();
+
 public:
 	static GaussianSplatStorage *get_singleton() { return singleton; }
 
@@ -79,7 +137,21 @@ public:
 	virtual void gaussian_splat_free(RID p_rid) override;
 
 	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) override;
+	virtual void gaussian_splat_set_file(RID p_gaussian_splat, const Ref<GaussianSplatFile> &p_file) override;
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const override;
+
+	RID gaussian_splat_get_splat_buffer(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? stream_pool.splat_buffer : p_gaussian_splat->splat_buffer; }
+	RID gaussian_splat_get_sh_buffer(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? stream_pool.sh_buffer : p_gaussian_splat->sh_buffer; }
+	RID gaussian_splat_get_paint_buffer(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? stream_pool.paint_buffer : p_gaussian_splat->paint_buffer; }
+	const LocalVector<Chunk> &gaussian_splat_get_chunks(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? p_gaussian_splat->stream->get_chunks() : p_gaussian_splat->chunks; }
+	// The first splat of a loaded chunk in the splat and paint buffers, and its first word in the buffer with the
+	// spherical harmonics.
+	uint32_t gaussian_splat_get_first_splat(const GaussianSplat *p_gaussian_splat, uint32_t p_chunk) const { return p_gaussian_splat->stream.is_valid() ? p_gaussian_splat->stream->slots[p_chunk] * CHUNK_SPLATS : p_gaussian_splat->chunks[p_chunk].first_splat; }
+	uint32_t gaussian_splat_get_first_sh(const GaussianSplat *p_gaussian_splat, uint32_t p_chunk) const { return gaussian_splat_get_first_splat(p_gaussian_splat, p_chunk) * ((p_gaussian_splat->stream.is_valid() ? stream_pool.sh_stride : get_sh_stride(p_gaussian_splat->sh_degree)) / sizeof(uint32_t)); }
+
+	// Has to be called for each view that is rendered, so that what it needs is loaded in the next frames.
+	void add_stream_view(const GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error);
+	void update_streams();
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) override;
 	virtual void gaussian_splat_instance_free(RID p_instance) override;

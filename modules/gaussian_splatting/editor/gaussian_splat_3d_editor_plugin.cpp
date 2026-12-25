@@ -50,15 +50,22 @@ void GaussianSplat3DEditorPlugin::_bake_pressed() {
 
 	// Bake to the same file as the last time.
 	const Ref<GaussianSplatData> splats = node->get_splats();
-	if (splats.is_valid() && splats->has_baked_light() && splats->get_path().is_resource_file()) {
+	const bool is_baked = splats.is_valid() && splats->has_baked_light() && splats->get_path().is_resource_file();
+	if (is_baked && splats->get_path().has_extension("gsplat")) {
 		_bake_to_file(splats->get_path());
+		return;
+	}
+	if (is_baked) {
+		// Made with an older version. Only the new files can be streamed, so propose one next to it.
+		file_dialog->set_current_path(splats->get_path().get_basename() + ".gsplat");
+		file_dialog->popup_file_dialog();
 		return;
 	}
 
 	const Node *scene_root = EditorNode::get_singleton()->get_edited_scene();
 	const String scene_path = scene_root ? scene_root->get_scene_file_path() : String();
 	const String directory = scene_path.is_empty() ? "res://" : scene_path.get_basename() + "_";
-	file_dialog->set_current_path(directory + String(node->get_name()).to_snake_case().validate_filename() + "_baked.res");
+	file_dialog->set_current_path(directory + String(node->get_name()).to_snake_case().validate_filename() + "_baked.gsplat");
 	file_dialog->popup_file_dialog();
 }
 
@@ -123,7 +130,7 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 		return;
 	}
 
-	const Error err = ResourceSaver::save(baked, p_path, ResourceSaver::FLAG_COMPRESS);
+	const Error err = ResourceSaver::save(baked, p_path);
 	if (err != OK) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Can't save the splats with baked light to \"%s\" (error: %s)."), p_path, error_names[err]));
 		return;
@@ -131,14 +138,15 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 
 	// Update what is already loaded from that file, so everything that uses it keeps doing so. There is nothing
 	// to undo then, just like when baking other kinds of light, as the file was overwritten.
-	Ref<GaussianSplatData> loaded = ResourceCache::get_ref(p_path);
-	if (loaded.is_valid()) {
-		loaded->set_packed_data(baked->get_splat_count(), baked->get_sh_degree(), baked->get_packed_splats(), baked->get_packed_sh(), baked->get_aabb(), baked->get_packed_chunks(), baked->get_packed_paint());
-		loaded->set_bake_settings(baked->get_bake_settings());
-		baked = loaded;
+	const uint64_t size = baked->get_packed_size();
+	const int splat_count = baked->get_splat_count();
+	baked = ResourceCache::get_ref(p_path);
+	if (baked.is_valid()) {
+		baked->reload_from_file();
 	} else {
-		baked->set_path(p_path, true);
+		baked = ResourceLoader::load(p_path);
 	}
+	ERR_FAIL_COND(baked.is_null());
 
 	if (node->get_splats() != baked) {
 		EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
@@ -148,8 +156,7 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 		undo_redo->commit_action();
 	}
 
-	const uint64_t memory = baked->get_packed_splats().size() + baked->get_packed_sh().size() + baked->get_packed_chunks().size() + baked->get_packed_paint().size();
-	const String message = vformat(TTRN("Baked %d light.", "Baked %d lights.", baker.get_light_count()), baker.get_light_count()) + " " + vformat(TTR("There are %d splats, which use %s of video memory."), baked->get_splat_count(), String::humanize_size(memory));
+	const String message = vformat(TTRN("Baked %d light.", "Baked %d lights.", baker.get_light_count()), baker.get_light_count()) + " " + vformat(TTR("There are %d splats, which use up to %s of video memory."), splat_count, String::humanize_size(size));
 	if (baker.get_cell_size() > node->get_bake_cell_size()) {
 		EditorToaster::get_singleton()->popup_str(message + " " + vformat(TTR("The cell size was increased to %s m, as the scene is too large for smaller cells."), String::num(baker.get_cell_size(), 3)), EditorToaster::SEVERITY_WARNING);
 	} else {
@@ -182,7 +189,7 @@ GaussianSplat3DEditorPlugin::GaussianSplat3DEditorPlugin() {
 
 	file_dialog = memnew(EditorFileDialog);
 	file_dialog->set_file_mode(EditorFileDialog::FILE_MODE_SAVE_FILE);
-	file_dialog->add_filter("*.res", TTR("Gaussian Splats"));
+	file_dialog->add_filter("*.gsplat", TTR("Gaussian Splats"));
 	file_dialog->set_title(TTR("Save Splats with Baked Light"));
 	file_dialog->connect("file_selected", callable_mp(this, &GaussianSplat3DEditorPlugin::_bake_to_file));
 	bake->add_child(file_dialog);

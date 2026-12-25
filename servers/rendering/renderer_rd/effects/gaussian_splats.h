@@ -37,8 +37,8 @@
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_scan.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_sort.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
-#include "servers/rendering/storage/gaussian_splat_storage.h"
 
 #define RB_SCOPE_GAUSSIAN_SPLATS SNAME("gaussian_splats")
 #define RB_TEX_GAUSSIAN_SPLAT_SURFACE SNAME("surface")
@@ -176,6 +176,7 @@ class GaussianSplats {
 		uint32_t first_splat;
 		uint32_t splat_count;
 		float weight;
+		uint32_t first_sh; // In 32-bit words.
 	};
 
 	// A chunk on the screen. Its error is relative to the size of the viewport.
@@ -184,6 +185,10 @@ class GaussianSplats {
 		uint32_t splat_count;
 		float error;
 		float parent_error;
+		float min_fade; // See RendererGaussianSplatStorage::get_lod_weight().
+		float parent_min_fade;
+
+		float get_weight(float p_max_error) const { return RendererGaussianSplatStorage::get_lod_weight(error, parent_error, p_max_error, min_fade, parent_min_fade); }
 	};
 
 	struct SortPushConstant {
@@ -304,10 +309,11 @@ class GaussianSplats {
 	LocalVector<ChunkCandidate> chunk_candidates;
 	LocalVector<VisibleChunk> visible_chunks;
 	LocalVector<float> chunk_errors;
+	LocalVector<float> chunk_min_fades;
 	LocalVector<uint8_t> chunk_planes; // Bits of the sides of the frustum that cross each chunk.
 
-	// Adds the chunks on the screen at all levels of detail.
-	void _find_chunks(const LocalVector<RendererGaussianSplatStorage::Chunk> &p_chunks, const Transform3D &p_model_view, const RenderSceneDataRD *p_scene_data, float p_lod_bias);
+	// Adds the loaded chunks on the screen at all levels of detail.
+	void _find_chunks(const GaussianSplatStorage::GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error);
 	// Returns how much error is needed to stay within the limits.
 	float _get_max_error(float p_max_error, uint32_t p_max_splats) const;
 

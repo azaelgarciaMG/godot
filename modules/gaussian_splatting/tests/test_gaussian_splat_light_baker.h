@@ -222,8 +222,9 @@ TEST_CASE("[SceneTree][GaussianSplatting] Paint splats") {
 
 // The light that was painted on the closest splat, including the captured one.
 static Vector3 get_painted_light(const Ref<GaussianSplatData> &p_splats, const Vector3 &p_position, Vector3 *r_normal = nullptr) {
-	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(p_splats->get_packed_splats().ptr());
-	const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(p_splats->get_packed_paint().ptr());
+	const GaussianSplatData::PackedData data = p_splats->get_packed_data();
+	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(data.splats.ptr());
+	const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(data.paint.ptr());
 	int closest = 0;
 	float closest_distance = Math::INF;
 	for (int i = 0; i < p_splats->get_splat_count(); i++) {
@@ -331,7 +332,7 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 
 		// All of it has to survive saving.
 		const Ref<GaussianSplatData> copy = painted->duplicate();
-		CHECK(copy->get_packed_paint() == painted->get_packed_paint());
+		CHECK(copy->get_packed_data().paint == painted->get_packed_data().paint);
 		CHECK(copy->get_bake_settings() == painted->get_bake_settings());
 
 		// Baking again needs the original splats.

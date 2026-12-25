@@ -389,6 +389,11 @@ static Ref<ResourceFormatLoaderStreamedTexture2D> resource_loader_streamed_textu
 static Ref<ResourceFormatLoaderCompressedTextureLayered> resource_loader_texture_layered;
 static Ref<ResourceFormatLoaderCompressedTexture3D> resource_loader_texture_3d;
 
+#ifndef _3D_DISABLED
+static Ref<ResourceFormatSaverGaussianSplatData> resource_saver_gaussian_splat_data;
+static Ref<ResourceFormatLoaderGaussianSplatData> resource_loader_gaussian_splat_data;
+#endif // _3D_DISABLED
+
 static Ref<ResourceFormatSaverShader> resource_saver_shader;
 static Ref<ResourceFormatLoaderShader> resource_loader_shader;
 
@@ -423,6 +428,16 @@ void register_scene_types() {
 		resource_loader_texture_3d.instantiate();
 		ResourceLoader::add_resource_format_loader(resource_loader_texture_3d);
 	}
+
+#ifndef _3D_DISABLED
+	if constexpr (GD_IS_CLASS_ENABLED(GaussianSplatData)) {
+		resource_saver_gaussian_splat_data.instantiate();
+		ResourceSaver::add_resource_format_saver(resource_saver_gaussian_splat_data);
+
+		resource_loader_gaussian_splat_data.instantiate();
+		ResourceLoader::add_resource_format_loader(resource_loader_gaussian_splat_data);
+	}
+#endif // _3D_DISABLED
 
 	resource_saver_text.instantiate();
 	ResourceSaver::add_resource_format_saver(resource_saver_text, true);
@@ -1368,6 +1383,16 @@ void unregister_scene_types() {
 		ResourceLoader::remove_resource_format_loader(resource_loader_texture_3d);
 		resource_loader_texture_3d.unref();
 	}
+
+#ifndef _3D_DISABLED
+	if constexpr (GD_IS_CLASS_ENABLED(GaussianSplatData)) {
+		ResourceSaver::remove_resource_format_saver(resource_saver_gaussian_splat_data);
+		resource_saver_gaussian_splat_data.unref();
+
+		ResourceLoader::remove_resource_format_loader(resource_loader_gaussian_splat_data);
+		resource_loader_gaussian_splat_data.unref();
+	}
+#endif // _3D_DISABLED
 
 	if constexpr (GD_IS_CLASS_ENABLED(CompressedTexture2D)) {
 		ResourceLoader::remove_resource_format_loader(resource_loader_compressed_texture);

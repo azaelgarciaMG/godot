@@ -183,6 +183,7 @@ private:
 
 	GaussianSplat3D *node = nullptr;
 	Ref<GaussianSplatData> source;
+	GaussianSplatData::PackedData source_data;
 	bool splat_shadows = false;
 
 	AABB bounds;

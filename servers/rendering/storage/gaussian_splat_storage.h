@@ -37,9 +37,13 @@
 #include "core/math/transform_3d.h"
 #include "core/math/vector2.h"
 #include "core/math/vector3i.h"
+#include "core/object/ref_counted.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
+
+class GaussianSplatFile;
 
 // Storage for 3D Gaussian splat clouds.
 //
@@ -100,9 +104,10 @@ public:
 	static constexpr float LOD_FADE_START = 0.8f;
 
 	// How much of a chunk is drawn. Parents never have a lower error, so this adds up to 1 for each of the finest
-	// chunks and those above it.
-	static float get_lod_weight(float p_error, float p_parent_error, float p_max_error) {
-		return _get_lod_fade(p_error, p_max_error) - _get_lod_fade(p_parent_error, p_max_error);
+	// chunks and those above it. The lowest fades are for chunks that have to replace those below them no matter the
+	// error, as they aren't loaded. They can't be lower for the chunks below than for the parent.
+	static float get_lod_weight(float p_error, float p_parent_error, float p_max_error, float p_min_fade = 0.0f, float p_parent_min_fade = 0.0f) {
+		return MAX(_get_lod_fade(p_error, p_max_error), p_min_fade) - MAX(_get_lod_fade(p_parent_error, p_max_error), p_parent_min_fade);
 	}
 
 	// The other coefficients are in a separate buffer, as their number depends on the degree. They are RGB
@@ -173,6 +178,25 @@ public:
 		return AABB(Vector3(p_splat.position[0], p_splat.position[1], p_splat.position[2]) - extents, extents * 2.0);
 	}
 
+	// For splats without levels of detail. If their order doesn't keep chunks small, this is mostly useful for the limited
+	// number of splats in each.
+	static LocalVector<Chunk> create_chunks(const PackedSplat *p_splats, uint32_t p_count) {
+		LocalVector<Chunk> chunks;
+		for (uint32_t first = 0; first < p_count; first += CHUNK_SPLATS) {
+			Chunk chunk = {};
+			chunk.first_splat = first;
+			chunk.splat_count = MIN(CHUNK_SPLATS, p_count - first);
+			chunk.parent = NO_PARENT;
+			AABB aabb = get_splat_aabb(p_splats[first]);
+			for (uint32_t i = 1; i < chunk.splat_count; i++) {
+				aabb.merge_with(get_splat_aabb(p_splats[first + i]));
+			}
+			chunk.set_aabb(aabb);
+			chunks.push_back(chunk);
+		}
+		return chunks;
+	}
+
 	static uint32_t pack_sh_coefficient(float p_coefficient, float p_sh_scale) {
 		const float normalized = p_sh_scale > 0.0f ? p_coefficient / p_sh_scale : 0.0f;
 		return uint32_t(CLAMP(int(Math::round(normalized * SH_QUANTIZED_MAX)), -SH_QUANTIZED_MAX, SH_QUANTIZED_MAX) + SH_QUANTIZED_MAX);
@@ -232,6 +256,8 @@ public:
 	virtual void gaussian_splat_free(RID p_rid) {}
 
 	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) {}
+	// Only loads what is needed for the views that were rendered recently.
+	virtual void gaussian_splat_set_file(RID p_gaussian_splat, const Ref<GaussianSplatFile> &p_file) {}
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const { return AABB(); }
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }

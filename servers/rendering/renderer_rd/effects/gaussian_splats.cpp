@@ -34,7 +34,6 @@
 #include "core/object/callable_mp.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
-#include "servers/rendering/renderer_rd/storage_rd/gaussian_splat_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -164,95 +163,39 @@ GaussianSplats::ViewBuffers::~ViewBuffers() {
 	free_data();
 }
 
-void GaussianSplats::_find_chunks(const LocalVector<RendererGaussianSplatStorage::Chunk> &p_chunks, const Transform3D &p_model_view, const RenderSceneDataRD *p_scene_data, float p_lod_bias) {
-	// The planes where clip-space coordinates are within the limits, in the space of the cloud.
-	const Projection to_clip = p_scene_data->cam_projection * Projection(p_model_view);
-	const auto get_row = [&](int p_row, float *r_row) {
-		for (int i = 0; i < 4; i++) {
-			r_row[i] = to_clip.columns[i][p_row];
-		}
-	};
-	float row_x[4], row_y[4], row_w[4];
-	get_row(0, row_x);
-	get_row(1, row_y);
-	get_row(3, row_w);
-	// Splats next to the borders reach a bit farther than they should, see MAX_SHAPE_NDC in the shader.
-	constexpr float MARGIN = 1.06f;
-	float planes[6][4];
-	for (int i = 0; i < 4; i++) {
-		planes[0][i] = MARGIN * row_w[i] + row_x[i];
-		planes[1][i] = MARGIN * row_w[i] - row_x[i];
-		planes[2][i] = MARGIN * row_w[i] + row_y[i];
-		planes[3][i] = MARGIN * row_w[i] - row_y[i];
-		const float view_z = i < 3 ? p_model_view.basis.rows[2][i] : p_model_view.origin.z;
-		planes[4][i] = -view_z;
-		planes[5][i] = view_z;
-	}
-	planes[4][3] -= p_scene_data->z_near;
-	planes[5][3] += p_scene_data->z_far;
-
-	const Vector3 camera = p_model_view.affine_inverse().origin;
-	const float camera_position[3] = { float(camera.x), float(camera.y), float(camera.z) };
-	const Vector3 scale = p_model_view.basis.get_scale_abs();
-	const float max_scale = scale[scale.max_axis_index()];
-	const float min_scale = MAX(float(scale[scale.min_axis_index()]), 1e-20f);
-	const float min_distance = p_scene_data->z_near / min_scale;
-	const float error_scale = max_scale * p_lod_bias / (p_scene_data->cam_projection.get_lod_multiplier());
+void GaussianSplats::_find_chunks(const GaussianSplatStorage::GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error) {
+	const LocalVector<RendererGaussianSplatStorage::Chunk> &chunks = GaussianSplatStorage::get_singleton()->gaussian_splat_get_chunks(p_gaussian_splat);
+	const GaussianSplatStream *stream = p_gaussian_splat->stream.ptr();
 
 	// The allowed error can be raised later to draw fewer splats, but it's never lower than this.
-	const float finest_error = p_scene_data->screen_mesh_lod_threshold * RendererGaussianSplatStorage::LOD_FADE_START;
+	const float finest_error = p_max_error * RendererGaussianSplatStorage::LOD_FADE_START;
 
 	// Parents come after the chunks below them, and enclose them. Going backwards allows to skip those that aren't
 	// visible, or that are too detailed. The error of parents on the screen is never lower either, see get_lod_weight().
 	constexpr float NOT_VISIBLE = -1.0f;
-	chunk_errors.resize(p_chunks.size());
-	chunk_planes.resize(p_chunks.size());
-	for (uint32_t i = p_chunks.size(); i > 0; i--) {
+	chunk_errors.resize(chunks.size());
+	chunk_min_fades.resize(chunks.size());
+	chunk_planes.resize(chunks.size());
+	for (uint32_t i = chunks.size(); i > 0; i--) {
 		const uint32_t index = i - 1;
-		const RendererGaussianSplatStorage::Chunk &chunk = p_chunks[index];
-		const float parent_error = chunk.parent == RendererGaussianSplatStorage::NO_PARENT ? float(Math::INF) : chunk_errors[chunk.parent];
+		const RendererGaussianSplatStorage::Chunk &chunk = chunks[index];
+		const bool has_parent = chunk.parent != RendererGaussianSplatStorage::NO_PARENT;
+		const float parent_error = has_parent ? chunk_errors[chunk.parent] : float(Math::INF);
 		chunk_errors[index] = NOT_VISIBLE;
 		if (parent_error <= finest_error) {
 			continue;
 		}
-		// Only check the planes that cross the parent.
-		const uint8_t parent_planes = chunk.parent == RendererGaussianSplatStorage::NO_PARENT ? 0b111111 : chunk_planes[chunk.parent];
-		uint8_t crossed_planes = 0;
-		bool visible = true;
-		for (int j = 0; j < 6 && visible; j++) {
-			if (parent_planes & (1 << j)) {
-				const float *plane = planes[j];
-				float nearest = plane[3];
-				float farthest = plane[3];
-				for (int k = 0; k < 3; k++) {
-					const float start = plane[k] * chunk.position[k];
-					const float end = start + plane[k] * chunk.size[k];
-					nearest += MIN(start, end);
-					farthest += MAX(start, end);
-				}
-				visible = farthest >= 0.0f;
-				crossed_planes |= nearest < 0.0f ? (1 << j) : 0;
-			}
+		const float parent_min_fade = has_parent ? chunk_min_fades[chunk.parent] : 0.0f;
+		if (stream && (parent_min_fade >= 1.0f || stream->slots[index] == GaussianSplatStream::NONE)) {
+			continue; // The parent replaces it.
 		}
-		if (!visible) {
+		// Only check the planes that cross the parent.
+		if (!p_view.is_visible(chunk, has_parent ? chunk_planes[chunk.parent] : GaussianSplatView::ALL_PLANES, chunk_planes[index])) {
 			continue;
 		}
-		chunk_planes[index] = crossed_planes;
-
-		float error = 0.0f;
-		if (chunk.error > 0.0f) {
-			error = chunk.error * error_scale;
-			if (!p_scene_data->cam_orthogonal) {
-				float distance_squared = 0.0f;
-				for (int j = 0; j < 3; j++) {
-					const float offset = MAX(MAX(chunk.position[j] - camera_position[j], camera_position[j] - chunk.position[j] - chunk.size[j]), 0.0f);
-					distance_squared += offset * offset;
-				}
-				error /= MAX(Math::sqrt(distance_squared), min_distance) * min_scale;
-			}
-		}
-		chunk_errors[index] = MIN(error, parent_error); // Rounding could make it larger otherwise.
-		chunk_candidates.push_back({ index, chunk.splat_count, chunk_errors[index], parent_error });
+		chunk_errors[index] = MIN(p_view.get_error(chunk), parent_error); // Rounding could make it larger otherwise.
+		chunk_min_fades[index] = stream ? MAX(1.0f - stream->details[index], parent_min_fade) : 0.0f;
+		chunk_candidates.push_back({ index, chunk.splat_count, chunk_errors[index], parent_error, chunk_min_fades[index], parent_min_fade });
 	}
 }
 
@@ -261,7 +204,7 @@ float GaussianSplats::_get_max_error(float p_max_error, uint32_t p_max_splats) c
 		uint64_t splat_count = 0;
 		uint32_t chunk_count = 0;
 		for (const ChunkCandidate &candidate : chunk_candidates) {
-			if (RendererGaussianSplatStorage::get_lod_weight(candidate.error, candidate.parent_error, p_error) > 0.0f) {
+			if (candidate.get_weight(p_error) > 0.0f) {
 				splat_count += candidate.splat_count;
 				chunk_count++;
 			}
@@ -538,6 +481,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		Color captured_light;
 		uint32_t lighting_index = 0;
 		const GaussianSplatStorage::Instance *instance = nullptr;
+		GaussianSplatView view;
 		uint32_t first_candidate = 0;
 		uint32_t first_chunk = 0;
 		uint32_t chunk_count = 0;
@@ -590,7 +534,8 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			continue; // Scaled down to nothing.
 		}
 		batch.first_candidate = chunk_candidates.size();
-		_find_chunks(gaussian_splat->chunks, batch.model_view, scene_data, instance->lod_bias);
+		batch.view.setup(scene_data->cam_projection, batch.model_view, scene_data->cam_orthogonal, scene_data->z_near, scene_data->z_far, instance->lod_bias);
+		_find_chunks(gaussian_splat, batch.view, scene_data->screen_mesh_lod_threshold);
 		if (chunk_candidates.size() > batch.first_candidate) {
 			batches.push_back(batch);
 		}
@@ -609,6 +554,8 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		Batch &batch = batches[i];
 		const GaussianSplatStorage::Instance *instance = batch.instance;
 		const GaussianSplatStorage::GaussianSplat *gaussian_splat = batch.gaussian_splat;
+		const LocalVector<RendererGaussianSplatStorage::Chunk> &chunks = storage->gaussian_splat_get_chunks(gaussian_splat);
+		storage->add_stream_view(gaussian_splat, batch.view, max_error);
 
 		// Lights are in the space of the cloud here.
 		const Transform3D to_local = instance->transform.affine_inverse();
@@ -623,7 +570,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		const uint32_t last_candidate = i + 1 < batches.size() ? batches[i + 1].first_candidate : chunk_candidates.size();
 		for (uint32_t j = batch.first_candidate; j < last_candidate; j++) {
 			const ChunkCandidate &candidate = chunk_candidates[j];
-			const float weight = RendererGaussianSplatStorage::get_lod_weight(candidate.error, candidate.parent_error, max_error);
+			const float weight = candidate.get_weight(max_error);
 			if (weight <= 0.0f) {
 				continue;
 			}
@@ -631,8 +578,8 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 				WARN_PRINT_ONCE(vformat("Too many Gaussian splats in view, only %d can be rendered at once. Some will be missing.", MAX_SPLATS));
 				break;
 			}
-			const RendererGaussianSplatStorage::Chunk &chunk = gaussian_splat->chunks[candidate.index];
-			visible_chunks.push_back({ chunk.first_splat, chunk.splat_count, weight });
+			const RendererGaussianSplatStorage::Chunk &chunk = chunks[candidate.index];
+			visible_chunks.push_back({ storage->gaussian_splat_get_first_splat(gaussian_splat, candidate.index), chunk.splat_count, weight, storage->gaussian_splat_get_first_sh(gaussian_splat, candidate.index) });
 			total_count += chunk.splat_count;
 			for (uint32_t k = 0; k < lights.size(); k++) {
 				light_reaches[k] = light_reaches[k] || lights[k].is_directional || light_aabbs[k].intersects(chunk.get_aabb());
@@ -641,7 +588,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		batch.chunk_count = visible_chunks.size() - batch.first_chunk;
 
 		LightingSettings settings = {};
-		const bool has_paint = gaussian_splat->paint_buffer.is_valid();
+		const bool has_paint = gaussian_splat->has_paint;
 		if (has_paint) {
 			// Baked in too.
 			batch.captured_light = Color(1, 1, 1);
@@ -740,8 +687,8 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		if (batch.chunk_count == 0) {
 			continue;
 		}
-		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, batch.gaussian_splat->splat_buffer);
-		RD::Uniform u_sh(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, batch.gaussian_splat->sh_buffer);
+		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, storage->gaussian_splat_get_splat_buffer(batch.gaussian_splat));
+		RD::Uniform u_sh(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, storage->gaussian_splat_get_sh_buffer(batch.gaussian_splat));
 
 		const Vector3 camera_position = batch.model_view.affine_inverse().origin;
 
@@ -754,14 +701,14 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		push_constant.sh_degree = batch.gaussian_splat->sh_degree;
 		push_constant.sh_stride = RendererGaussianSplatStorage::get_sh_stride(batch.gaussian_splat->sh_degree) / sizeof(uint32_t);
 		push_constant.lighting_index = batch.lighting_index;
-		push_constant.has_paint = batch.gaussian_splat->paint_buffer.is_valid();
+		push_constant.has_paint = batch.gaussian_splat->has_paint;
 		push_constant.captured_light[0] = use_lighting ? 1.0f : batch.captured_light.r;
 		push_constant.captured_light[1] = use_lighting ? 1.0f : batch.captured_light.g;
 		push_constant.captured_light[2] = use_lighting ? 1.0f : batch.captured_light.b;
 
 		RID splat_uniform_set;
 		if (use_paint) {
-			RD::Uniform u_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, push_constant.has_paint ? batch.gaussian_splat->paint_buffer : MeshStorage::get_singleton()->get_default_rd_storage_buffer());
+			RD::Uniform u_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, push_constant.has_paint ? storage->gaussian_splat_get_paint_buffer(batch.gaussian_splat) : MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 			splat_uniform_set = uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_paint);
 		} else {
 			splat_uniform_set = uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh);

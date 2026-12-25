@@ -3826,6 +3826,7 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF_RST("rendering/environment/fog/use_legacy_blending", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gaussian_splatting/max_visible_splats", PROPERTY_HINT_RANGE, "0,16000000,1000"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gaussian_splatting/streaming/memory_budget_mb", PROPERTY_HINT_RANGE, "16,4096,1,or_greater,suffix:MB"), 256);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/volume_size", PROPERTY_HINT_RANGE, "16,512,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/volume_depth", PROPERTY_HINT_RANGE, "16,512,1"), 64);

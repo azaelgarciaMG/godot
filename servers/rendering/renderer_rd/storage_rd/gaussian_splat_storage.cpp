@@ -30,7 +30,11 @@
 
 #include "gaussian_splat_storage.h"
 
+#include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 
@@ -64,8 +68,14 @@ void GaussianSplatStorage::_clear_data(GaussianSplat *p_gaussian_splat) {
 		RD::get_singleton()->free_rid(p_gaussian_splat->paint_buffer);
 		p_gaussian_splat->paint_buffer = RID();
 	}
+	if (p_gaussian_splat->stream.is_valid()) {
+		_remove_stream(p_gaussian_splat->stream);
+		p_gaussian_splat->stream.unref();
+	}
 	p_gaussian_splat->count = 0;
 	p_gaussian_splat->sh_degree = 0;
+	p_gaussian_splat->has_paint = false;
+	p_gaussian_splat->paint_has_normals = false;
 	p_gaussian_splat->aabb = AABB();
 	p_gaussian_splat->chunks.clear();
 }
@@ -85,20 +95,7 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 	ERR_FAIL_COND(!p_paint.is_empty() && uint64_t(p_paint.size()) != uint64_t(p_count) * sizeof(PackedPaint));
 	LocalVector<Chunk> chunks;
 	if (p_chunks.is_empty()) {
-		// Without an order that keeps them small, this is mostly useful for the limited number of splats.
-		const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(p_splats.ptr());
-		for (uint32_t first = 0; first < uint32_t(p_count); first += CHUNK_SPLATS) {
-			Chunk chunk = {};
-			chunk.first_splat = first;
-			chunk.splat_count = MIN(CHUNK_SPLATS, p_count - first);
-			chunk.parent = NO_PARENT;
-			AABB aabb = get_splat_aabb(splats[first]);
-			for (uint32_t i = 1; i < chunk.splat_count; i++) {
-				aabb.merge_with(get_splat_aabb(splats[first + i]));
-			}
-			chunk.set_aabb(aabb);
-			chunks.push_back(chunk);
-		}
+		chunks = create_chunks(reinterpret_cast<const PackedSplat *>(p_splats.ptr()), p_count);
 	} else {
 		chunks.resize(p_chunks.size() / sizeof(Chunk));
 		memcpy(chunks.ptr(), p_chunks.ptr(), p_chunks.size());
@@ -122,7 +119,7 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 			_clear_data(gaussian_splat);
 			ERR_FAIL_MSG("Unable to allocate video memory for Gaussian splats.");
 		}
-		gaussian_splat->paint_has_normals = false;
+		gaussian_splat->has_paint = !p_paint.is_empty();
 		const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(p_paint.ptr());
 		for (uint32_t i = 0; i < p_paint.size() / sizeof(PackedPaint) && !gaussian_splat->paint_has_normals; i++) {
 			gaussian_splat->paint_has_normals = paint[i].normal != 0;
@@ -131,6 +128,29 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 		gaussian_splat->sh_degree = p_sh_degree;
 		gaussian_splat->aabb = p_aabb;
 		gaussian_splat->chunks = std::move(chunks);
+	}
+
+	gaussian_splat->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+void GaussianSplatStorage::gaussian_splat_set_file(RID p_gaussian_splat, const Ref<GaussianSplatFile> &p_file) {
+	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
+	ERR_FAIL_NULL(gaussian_splat);
+	ERR_FAIL_COND(p_file.is_null());
+
+	_clear_data(gaussian_splat);
+	const GaussianSplatFile::Info &info = p_file->get_info();
+	if (info.packed_splat_count > 0) {
+		gaussian_splat->count = info.packed_splat_count;
+		gaussian_splat->sh_degree = info.sh_degree;
+		gaussian_splat->has_paint = info.has_paint;
+		gaussian_splat->paint_has_normals = info.paint_has_normals;
+		gaussian_splat->aabb = info.aabb;
+		gaussian_splat->stream.instantiate();
+		gaussian_splat->stream->setup(p_file);
+		gaussian_splat->stream->is_registered = true;
+		streams.push_back(gaussian_splat->stream);
+		new_streams.push_back(gaussian_splat->stream);
 	}
 
 	gaussian_splat->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
@@ -185,10 +205,441 @@ void GaussianSplatStorage::gaussian_splat_instance_set_lod_bias(RID p_instance, 
 	instance->lod_bias = p_lod_bias;
 }
 
+void GaussianSplatStorage::_run_stream_job(void *p_job) {
+	GaussianSplatStreamingJob *job = static_cast<GaussianSplatStreamingJob *>(p_job);
+	job->plan();
+	job->read();
+}
+
+void GaussianSplatStorage::_remove_stream(const Ref<GaussianSplatStream> &p_stream) {
+	// A job can still be reading for it, so nothing else about it can change.
+	p_stream->is_registered = false;
+	for (uint32_t slot : p_stream->slots) {
+		if (slot != GaussianSplatStream::NONE) {
+			stream_pool.free_slots.push_back(slot);
+		}
+	}
+	streams.erase(p_stream);
+	new_streams.erase(p_stream);
+	for (uint32_t i = 0; i < stream_views.size();) {
+		if (stream_views[i].stream == p_stream.ptr()) {
+			stream_views.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+	last_stream_views.clear();
+}
+
+void GaussianSplatStorage::_load_stream_chunk(const Ref<GaussianSplatStream> &p_stream, uint32_t p_chunk, const uint8_t *p_data, LocalVector<StreamUpload> &r_uploads) {
+	const uint32_t last = stream_pool.free_slots.size() - 1;
+	const uint32_t slot = stream_pool.free_slots[last];
+	stream_pool.free_slots.resize(last);
+	p_stream->slots[p_chunk] = slot;
+	p_stream->loaded_count++;
+	r_uploads.push_back({ slot, p_stream->get_chunks()[p_chunk].splat_count, p_data });
+}
+
+void GaussianSplatStorage::_unload_stream_group(const Ref<GaussianSplatStream> &p_stream, uint32_t p_parent) {
+	for (uint32_t i = p_stream->first_children[p_parent]; i != GaussianSplatStream::NONE; i = p_stream->next_siblings[i]) {
+		stream_pool.free_slots.push_back(p_stream->slots[i]);
+		p_stream->slots[i] = GaussianSplatStream::NONE;
+		p_stream->loaded_count--;
+	}
+	p_stream->details[p_parent] = 0.0f;
+}
+
+void GaussianSplatStorage::_unload_stream_groups(uint32_t p_chunk_count) {
+	const uint32_t previous_count = stream_pool.free_slots.size();
+	for (const Ref<GaussianSplatStream> &stream : streams) {
+		// Chunks come before their parents, so this starts with the highest level of detail.
+		for (uint32_t i = 0; i < stream->slots.size(); i++) {
+			if (stream_pool.free_slots.size() - previous_count >= p_chunk_count) {
+				return;
+			}
+			if (stream->are_children_loaded(i)) {
+				_unload_stream_group(stream, i);
+			}
+		}
+	}
+}
+
+void GaussianSplatStorage::_upload_stream_chunks(LocalVector<StreamUpload> &p_uploads, uint32_t p_sh_stride, bool p_has_paint) {
+	constexpr uint32_t MAX_CHUNKS_AT_ONCE = 1024;
+	p_uploads.sort();
+	LocalVector<uint8_t> splats;
+	LocalVector<uint8_t> sh;
+	LocalVector<uint8_t> paint;
+	const uint32_t sh_slot_size = stream_pool.sh_stride * CHUNK_SPLATS;
+	for (uint32_t first = 0; first < p_uploads.size();) {
+		uint32_t end = first + 1;
+		while (end < p_uploads.size() && p_uploads[end].slot == p_uploads[end - 1].slot + 1 && end - first < MAX_CHUNKS_AT_ONCE) {
+			end++;
+		}
+		const uint32_t count = end - first;
+		splats.resize(count * CHUNK_SPLATS * sizeof(PackedSplat));
+		sh.resize(p_sh_stride > 0 ? count * sh_slot_size : 0);
+		paint.resize(p_has_paint ? count * CHUNK_SPLATS * sizeof(PackedPaint) : 0);
+		for (uint32_t i = 0; i < count; i++) {
+			const StreamUpload &upload = p_uploads[first + i];
+			const uint8_t *data = upload.data;
+			memcpy(splats.ptr() + i * CHUNK_SPLATS * sizeof(PackedSplat), data, upload.splat_count * sizeof(PackedSplat));
+			data += upload.splat_count * sizeof(PackedSplat);
+			if (p_sh_stride > 0) {
+				memcpy(sh.ptr() + i * sh_slot_size, data, upload.splat_count * p_sh_stride);
+				data += upload.splat_count * p_sh_stride;
+			}
+			if (p_has_paint) {
+				memcpy(paint.ptr() + i * CHUNK_SPLATS * sizeof(PackedPaint), data, upload.splat_count * sizeof(PackedPaint));
+			}
+		}
+		const uint32_t slot = p_uploads[first].slot;
+		RD::get_singleton()->buffer_update(stream_pool.splat_buffer, slot * CHUNK_SPLATS * sizeof(PackedSplat), splats.size(), splats.ptr());
+		if (!sh.is_empty()) {
+			RD::get_singleton()->buffer_update(stream_pool.sh_buffer, slot * sh_slot_size, sh.size(), sh.ptr());
+		}
+		if (!paint.is_empty()) {
+			RD::get_singleton()->buffer_update(stream_pool.paint_buffer, slot * CHUNK_SPLATS * sizeof(PackedPaint), paint.size(), paint.ptr());
+		}
+		first = end;
+	}
+}
+
+void GaussianSplatStorage::_free_stream_pool() {
+	for (RID *buffer : { &stream_pool.splat_buffer, &stream_pool.sh_buffer, &stream_pool.paint_buffer }) {
+		if (buffer->is_valid()) {
+			RD::get_singleton()->free_rid(*buffer);
+		}
+	}
+	stream_pool = StreamPool();
+}
+
+bool GaussianSplatStorage::_resize_stream_pool(uint32_t p_capacity, uint32_t p_sh_stride, bool p_has_paint) {
+	RD *rd = RD::get_singleton();
+	StreamPool pool;
+	pool.capacity = p_capacity;
+	pool.sh_stride = p_sh_stride;
+	pool.has_paint = p_has_paint;
+	pool.splat_buffer = rd->storage_buffer_create(p_capacity * CHUNK_SPLATS * sizeof(PackedSplat));
+	// Without view-dependent colors there is no data, but the shader still needs a buffer.
+	pool.sh_buffer = rd->storage_buffer_create(MAX(p_capacity * CHUNK_SPLATS * p_sh_stride, uint32_t(sizeof(uint32_t))));
+	if (p_has_paint) {
+		pool.paint_buffer = rd->storage_buffer_create(p_capacity * CHUNK_SPLATS * sizeof(PackedPaint));
+	}
+	if (pool.splat_buffer.is_null() || pool.sh_buffer.is_null() || (p_has_paint && pool.paint_buffer.is_null())) {
+		SWAP(pool, stream_pool);
+		_free_stream_pool();
+		SWAP(pool, stream_pool);
+		ERR_FAIL_V_MSG(false, "Unable to allocate video memory for Gaussian splats.");
+	}
+
+	const uint32_t previous_capacity = stream_pool.capacity;
+	const uint32_t used_count = previous_capacity - stream_pool.free_slots.size();
+	const bool same_layout = stream_pool.sh_stride == p_sh_stride && stream_pool.has_paint == p_has_paint;
+	if (used_count == 0) {
+		for (uint32_t i = p_capacity; i > 0; i--) {
+			pool.free_slots.push_back(i - 1);
+		}
+	} else if (same_layout && p_capacity >= previous_capacity) {
+		rd->buffer_copy(stream_pool.splat_buffer, pool.splat_buffer, 0, 0, previous_capacity * CHUNK_SPLATS * sizeof(PackedSplat));
+		if (p_sh_stride > 0) {
+			rd->buffer_copy(stream_pool.sh_buffer, pool.sh_buffer, 0, 0, previous_capacity * CHUNK_SPLATS * p_sh_stride);
+		}
+		if (p_has_paint) {
+			rd->buffer_copy(stream_pool.paint_buffer, pool.paint_buffer, 0, 0, previous_capacity * CHUNK_SPLATS * sizeof(PackedPaint));
+		}
+		for (uint32_t i = p_capacity; i > previous_capacity; i--) {
+			pool.free_slots.push_back(i - 1);
+		}
+		for (uint32_t slot : stream_pool.free_slots) {
+			pool.free_slots.push_back(slot);
+		}
+	} else {
+		DEV_ASSERT(used_count <= p_capacity);
+		// Neighbors in the old buffers stay together where possible, to copy them at once.
+		struct Copy {
+			uint32_t from = 0;
+			uint32_t to = 0;
+			uint32_t count = 0;
+		};
+		LocalVector<Copy> copies;
+		uint32_t next_slot = 0;
+		for (const Ref<GaussianSplatStream> &stream : streams) {
+			for (uint32_t &slot : stream->slots) {
+				if (slot == GaussianSplatStream::NONE) {
+					continue;
+				}
+				if (!copies.is_empty() && copies[copies.size() - 1].from + copies[copies.size() - 1].count == slot) {
+					copies[copies.size() - 1].count++;
+				} else {
+					copies.push_back({ slot, next_slot, 1 });
+				}
+				slot = next_slot++;
+			}
+		}
+		const auto copy_slots = [&](RID p_from, RID p_to, uint32_t p_from_stride, uint32_t p_to_stride) {
+			for (const Copy &copy : copies) {
+				if (p_from_stride == p_to_stride) {
+					rd->buffer_copy(p_from, p_to, copy.from * p_from_stride, copy.to * p_to_stride, copy.count * p_from_stride);
+				} else {
+					for (uint32_t i = 0; i < copy.count; i++) {
+						rd->buffer_copy(p_from, p_to, (copy.from + i) * p_from_stride, (copy.to + i) * p_to_stride, MIN(p_from_stride, p_to_stride));
+					}
+				}
+			}
+		};
+		copy_slots(stream_pool.splat_buffer, pool.splat_buffer, CHUNK_SPLATS * sizeof(PackedSplat), CHUNK_SPLATS * sizeof(PackedSplat));
+		if (stream_pool.sh_stride > 0 && p_sh_stride > 0) {
+			copy_slots(stream_pool.sh_buffer, pool.sh_buffer, CHUNK_SPLATS * stream_pool.sh_stride, CHUNK_SPLATS * p_sh_stride);
+		}
+		if (stream_pool.has_paint && p_has_paint) {
+			copy_slots(stream_pool.paint_buffer, pool.paint_buffer, CHUNK_SPLATS * sizeof(PackedPaint), CHUNK_SPLATS * sizeof(PackedPaint));
+		}
+		for (uint32_t i = p_capacity; i > next_slot; i--) {
+			pool.free_slots.push_back(i - 1);
+		}
+	}
+
+	SWAP(pool, stream_pool);
+	for (RID buffer : { pool.splat_buffer, pool.sh_buffer, pool.paint_buffer }) {
+		if (buffer.is_valid()) {
+			rd->free_rid(buffer);
+		}
+	}
+	return true;
+}
+
+void GaussianSplatStorage::_update_stream_pool() {
+	uint32_t sh_stride = stream_pool.sh_stride;
+	bool has_paint = stream_pool.has_paint;
+	uint64_t total_count = 0;
+	uint64_t required_count = 0;
+	for (const Ref<GaussianSplatStream> &stream : streams) {
+		if (stream->has_failed && stream->loaded_count == 0) {
+			continue; // Don't try again.
+		}
+		sh_stride = MAX(sh_stride, stream->file->get_sh_stride());
+		has_paint = has_paint || stream->file->get_info().has_paint;
+		total_count += stream->slots.size();
+		required_count += stream->root_count;
+	}
+
+	const uint64_t slot_size = CHUNK_SPLATS * (sizeof(PackedSplat) + sh_stride + (has_paint ? sizeof(PackedPaint) : 0));
+	const uint64_t budget = GLOBAL_GET_CACHED(uint64_t, "rendering/gaussian_splatting/streaming/memory_budget_mb") * 1024 * 1024 / slot_size;
+	constexpr uint64_t MAX_CAPACITY = UINT32_MAX / (CHUNK_SPLATS * sizeof(PackedSplat));
+	const uint32_t max_capacity = MIN(MAX(budget, required_count), MIN(MAX_CAPACITY, uint64_t(max_stream_capacity)));
+	const uint32_t capacity = MIN(total_count, uint64_t(max_capacity));
+	const bool same_layout = sh_stride == stream_pool.sh_stride && has_paint == stream_pool.has_paint;
+	if (same_layout && stream_pool.capacity >= capacity && stream_pool.capacity <= max_capacity) {
+		return;
+	}
+
+	const uint32_t used_count = stream_pool.capacity - stream_pool.free_slots.size();
+	if (used_count > capacity) {
+		_unload_stream_groups(used_count - capacity);
+	}
+	if (!_resize_stream_pool(capacity, sh_stride, has_paint)) {
+		max_stream_capacity = stream_pool.capacity;
+	}
+	last_stream_views.clear();
+}
+
+void GaussianSplatStorage::_load_new_streams() {
+	if (new_streams.is_empty()) {
+		return;
+	}
+	for (uint32_t i = 0; i < new_streams.size(); i++) {
+		const Ref<GaussianSplatStream> &stream = new_streams[i];
+		GaussianSplatFile *file = stream->file.ptr();
+		const LocalVector<Chunk> &chunks = file->get_chunks();
+		if (file->get_preloaded_data().is_empty() && file->preload(0) != OK) {
+			stream->has_failed = true;
+			ERR_PRINT(vformat("Can't read Gaussian splats from \"%s\".", file->get_path()));
+			continue;
+		}
+		if (file->get_sh_stride() > stream_pool.sh_stride || (file->get_info().has_paint && !stream_pool.has_paint)) {
+			stream->has_failed = true; // The buffers couldn't be created, which already was an error.
+			continue;
+		}
+		if (stream_pool.free_slots.size() < stream->root_count) {
+			_unload_stream_groups(stream->root_count - stream_pool.free_slots.size());
+			if (stream_pool.free_slots.size() < stream->root_count) {
+				stream->has_failed = true;
+				continue;
+			}
+		}
+
+		LocalVector<StreamUpload> uploads;
+		const uint32_t first_chunk = file->get_first_preloaded_chunk();
+		const auto load_chunk = [&](uint32_t p_chunk) {
+			_load_stream_chunk(stream, p_chunk, file->get_preloaded_data().ptr() + file->get_chunks_size(first_chunk, p_chunk - first_chunk), uploads);
+		};
+		for (uint32_t j = chunks.size(); j > first_chunk; j--) {
+			if (chunks[j - 1].parent == NO_PARENT) {
+				load_chunk(j - 1);
+			}
+		}
+		// Use the free space for the lowest levels of detail, which often is enough for everything. What the others need is
+		// only known once they are visible.
+		uint32_t available = stream_pool.free_slots.size() / (new_streams.size() - i);
+		for (uint32_t j = chunks.size(); j > first_chunk && available > 0; j--) {
+			const uint32_t parent = j - 1;
+			if (!stream->has_children(parent) || stream->slots[parent] == GaussianSplatStream::NONE) {
+				continue;
+			}
+			uint32_t first_child = parent;
+			for (uint32_t k = stream->first_children[parent]; k != GaussianSplatStream::NONE; k = stream->next_siblings[k]) {
+				first_child = MIN(first_child, k);
+			}
+			const uint32_t child_count = stream->get_child_count(parent);
+			if (first_child < first_chunk || child_count > available) {
+				continue;
+			}
+			for (uint32_t k = stream->first_children[parent]; k != GaussianSplatStream::NONE; k = stream->next_siblings[k]) {
+				load_chunk(k);
+			}
+			stream->details[parent] = 1.0f;
+			available -= child_count;
+		}
+		_upload_stream_chunks(uploads, file->get_sh_stride(), file->get_info().has_paint);
+	}
+	// Also if something failed. Copies share the file, so only do this at the end.
+	for (const Ref<GaussianSplatStream> &stream : new_streams) {
+		stream->file->clear_preloaded_data();
+	}
+	new_streams.clear();
+	last_stream_views.clear();
+}
+
+void GaussianSplatStorage::_start_stream_job() {
+	bool is_needed = false;
+	for (const GaussianSplatStreamingJob::View &view : stream_views) {
+		is_needed = is_needed || !(view.stream->is_loaded() || view.stream->has_failed);
+	}
+	bool has_changed = stream_views.size() != last_stream_views.size();
+	for (uint32_t i = 0; i < stream_views.size() && !has_changed; i++) {
+		has_changed = !(stream_views[i] == last_stream_views[i]);
+	}
+	if (!is_needed || !has_changed) {
+		return;
+	}
+
+	stream_job.clear();
+	stream_job.streams = streams;
+	stream_job.views = stream_views;
+	stream_job.free_slots = stream_pool.free_slots.size();
+	stream_job.max_loaded_chunks = MAX_STREAMED_CHUNKS;
+	last_stream_views = stream_views;
+	stream_task = WorkerThreadPool::get_singleton()->add_native_task(&GaussianSplatStorage::_run_stream_job, &stream_job, false, "Stream Gaussian splats");
+}
+
+void GaussianSplatStorage::_finish_stream_job() {
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(stream_task);
+	stream_task = WorkerThreadPool::INVALID_TASK_ID;
+
+	// Some of them can be gone by now.
+	for (uint32_t i : stream_job.failed_streams) {
+		stream_job.streams[i]->has_failed = true;
+	}
+	for (const GaussianSplatStreamingJob::Group &group : stream_job.unloaded_groups) {
+		const Ref<GaussianSplatStream> &stream = stream_job.streams[group.stream];
+		if (stream->is_registered) {
+			_unload_stream_group(stream, group.parent);
+		}
+	}
+	for (uint32_t i = 0; i < stream_job.streams.size(); i++) {
+		const Ref<GaussianSplatStream> &stream = stream_job.streams[i];
+		if (!stream->is_registered || stream->has_failed) {
+			continue;
+		}
+		LocalVector<StreamUpload> uploads;
+		for (const GaussianSplatStreamingJob::Group &group : stream_job.loaded_groups) {
+			if (group.stream != i || stream->slots[group.parent] == GaussianSplatStream::NONE || stream_pool.free_slots.size() < group.child_count) {
+				continue;
+			}
+			for (uint32_t j = stream->first_children[group.parent]; j != GaussianSplatStream::NONE; j = stream->next_siblings[j]) {
+				_load_stream_chunk(stream, j, stream_job.get_chunk_data(i, j), uploads);
+			}
+			fading_groups.push_back({ stream, group.parent });
+		}
+		_upload_stream_chunks(uploads, stream->file->get_sh_stride(), stream->file->get_info().has_paint);
+	}
+	if (!stream_job.loaded_groups.is_empty()) {
+		last_stream_views.clear(); // There can be more to load for the same views.
+	}
+	stream_job.clear();
+}
+
+void GaussianSplatStorage::add_stream_view(const GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error) {
+	const GaussianSplatStream *stream = p_gaussian_splat->stream.ptr();
+	if (!stream) {
+		return;
+	}
+	const GaussianSplatStreamingJob::View view = { stream, p_view, p_max_error };
+	stream_views.push_back(view);
+	// Loading starts in the next frame, so there has to be one.
+	if (!stream->is_loaded() && !stream->has_failed && !last_stream_views.has(view)) {
+		RenderingServerDefault::redraw_request();
+	}
+}
+
+void GaussianSplatStorage::update_streams() {
+	// Instances can also be updated in between, to use them for something else than rendering.
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const bool is_new_frame = frame != last_stream_frame;
+	if (!is_new_frame && new_streams.is_empty()) {
+		return;
+	}
+	last_stream_frame = frame;
+
+	if (stream_task != WorkerThreadPool::INVALID_TASK_ID && (!new_streams.is_empty() || WorkerThreadPool::get_singleton()->is_task_completed(stream_task))) {
+		_finish_stream_job();
+	}
+	const bool is_idle = stream_task == WorkerThreadPool::INVALID_TASK_ID;
+	if (is_idle && !streams.is_empty()) {
+		_update_stream_pool();
+		_load_new_streams();
+		_start_stream_job();
+	} else if (is_idle && stream_pool.capacity > 0) {
+		_free_stream_pool();
+		max_stream_capacity = UINT32_MAX;
+	}
+	stream_views.clear();
+
+	if (is_new_frame) {
+		// Frames that are drawn in between, or to a movie, don't have the time that passed.
+		const uint64_t ticks = OS::get_singleton()->get_ticks_usec();
+		const float step = (ticks - last_stream_ticks) / (STREAM_FADE_TIME * 1000000.0f);
+		last_stream_ticks = ticks;
+		for (uint32_t i = 0; i < fading_groups.size();) {
+			const Ref<GaussianSplatStream> &stream = fading_groups[i].stream;
+			float &detail = stream->details[fading_groups[i].parent];
+			const bool is_loaded = stream->is_registered && stream->are_children_loaded(fading_groups[i].parent);
+			if (is_loaded) {
+				detail = MIN(detail + step, 1.0f);
+			}
+			if (!is_loaded || detail == 1.0f) {
+				fading_groups.remove_at_unordered(i);
+			} else {
+				i++;
+			}
+		}
+	}
+
+	// The editor only draws again if something changes.
+	if (stream_task != WorkerThreadPool::INVALID_TASK_ID || !fading_groups.is_empty()) {
+		RenderingServerDefault::redraw_request();
+	}
+}
+
 GaussianSplatStorage::GaussianSplatStorage() {
 	singleton = this;
 }
 
 GaussianSplatStorage::~GaussianSplatStorage() {
+	if (stream_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(stream_task);
+	}
+	_free_stream_pool();
 	singleton = nullptr;
 }

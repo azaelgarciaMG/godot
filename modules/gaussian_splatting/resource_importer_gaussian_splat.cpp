@@ -50,7 +50,7 @@ void ResourceImporterGaussianSplat::get_recognized_extensions(List<String> *p_ex
 }
 
 String ResourceImporterGaussianSplat::get_save_extension() const {
-	return "res";
+	return "gsplat";
 }
 
 String ResourceImporterGaussianSplat::get_resource_type() const {
@@ -58,7 +58,7 @@ String ResourceImporterGaussianSplat::get_resource_type() const {
 }
 
 int ResourceImporterGaussianSplat::get_format_version() const {
-	return 2; // Increase when changing the layout described in `RendererGaussianSplatStorage`.
+	return 3; // Increase when changing the layout described in `RendererGaussianSplatStorage`.
 }
 
 void ResourceImporterGaussianSplat::get_import_options(const String &p_path, List<ImportOption> *r_options, int p_preset) const {
@@ -86,7 +86,7 @@ Error ResourceImporterGaussianSplat::import(ResourceUID::ID p_source_id, const S
 	err = GaussianSplatPLY::load(file, options, data);
 	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Cannot import \"%s\" as Gaussian splats.", p_source_file));
 
-	return ResourceSaver::save(data, p_save_path + ".res");
+	return ResourceSaver::save(data, p_save_path + "." + get_save_extension());
 }
 
 #endif // TOOLS_ENABLED

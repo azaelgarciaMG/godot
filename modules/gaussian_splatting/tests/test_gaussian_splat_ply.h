@@ -82,7 +82,7 @@ static Ref<FileAccess> create_ply(const String &p_name, const Vector<Vector3> &p
 
 static PackedSplat get_splat(const Ref<GaussianSplatData> &p_data, int p_index) {
 	PackedSplat splat;
-	memcpy(&splat, p_data->get_packed_splats().ptr() + p_index * sizeof(PackedSplat), sizeof(PackedSplat));
+	memcpy(&splat, p_data->get_packed_data().splats.ptr() + p_index * sizeof(PackedSplat), sizeof(PackedSplat));
 	return splat;
 }
 
@@ -114,7 +114,7 @@ static Vector3 get_scale(const PackedSplat &p_splat) {
 static float get_sh(const Ref<GaussianSplatData> &p_data, int p_coefficient, int p_channel) {
 	const int index = (p_coefficient - 1) * 3 + p_channel;
 	uint32_t word;
-	memcpy(&word, p_data->get_packed_sh().ptr() + index / 8 * sizeof(uint32_t), sizeof(uint32_t));
+	memcpy(&word, p_data->get_packed_data().sh.ptr() + index / 8 * sizeof(uint32_t), sizeof(uint32_t));
 	return (int((word >> (index % 8 * 4)) & 15) - 7) / 7.0f * Math::half_to_float(get_splat(p_data, 0).sh_scale);
 }
 
@@ -195,14 +195,14 @@ TEST_CASE("[SceneTree][GaussianSplatting] Limit spherical harmonics degree") {
 	options.max_sh_degree = 1;
 	REQUIRE(GaussianSplatPLY::load(create_ply("splats_limited.ply", { Vector3() }, 45), options, data) == OK);
 	CHECK(data->get_sh_degree() == 1);
-	CHECK(data->get_packed_sh().size() == 8);
+	CHECK(data->get_packed_data().sh.size() == 8);
 	CHECK(get_sh(data, 3, 2) == doctest::Approx(32));
 
 	// The file has less detail than requested.
 	options.max_sh_degree = 3;
 	REQUIRE(GaussianSplatPLY::load(create_ply("splats_degree_0.ply", { Vector3() }, 0), options, data) == OK);
 	CHECK(data->get_sh_degree() == 0);
-	CHECK(data->get_packed_sh().is_empty());
+	CHECK(data->get_packed_data().sh.is_empty());
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Reject invalid PLY files") {

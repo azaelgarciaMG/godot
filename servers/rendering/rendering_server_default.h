@@ -42,6 +42,7 @@
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/storage/gaussian_splat_file.h"
 #include "servers/server_wrap_mt_common.h"
 
 class RenderingServerDefault : public RenderingServer {
@@ -709,6 +710,7 @@ public:
 	FUNCRIDSPLIT(gaussian_splat)
 
 	FUNC8(gaussian_splat_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const AABB &, const Vector<uint8_t> &, const Vector<uint8_t> &)
+	FUNC2(gaussian_splat_set_file, RID, const Ref<GaussianSplatFile> &)
 
 	/* VISIBILITY_NOTIFIER */
 

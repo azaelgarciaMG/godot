@@ -454,8 +454,7 @@ bool GaussianSplatLightBaker::_create_grid() {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
 
 	const Transform3D transform = node->get_global_transform();
-	const Vector<uint8_t> &packed = source->get_packed_splats();
-	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(packed.ptr());
+	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(source_data.splats.ptr());
 	const uint32_t splat_count = source->get_splat_count();
 
 	// Captures usually have some splats that are very far away, so ignore the outermost ones.
@@ -944,6 +943,11 @@ bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, St
 		r_error = TTR("There are no splats to bake light for.");
 		return false;
 	}
+	source_data = source->get_packed_data();
+	if (source_data.splats.is_empty()) {
+		r_error = TTR("Can't read the Gaussian splats.");
+		return false;
+	}
 	if (node->get_global_transform().basis.determinant() == 0.0) {
 		r_error = TTR("The scale of the Gaussian splats can't be 0.");
 		return false;
@@ -1405,7 +1409,7 @@ Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, c
 
 	const uint32_t source_count = source->get_splat_count();
 	const uint32_t max_split_count = source_count * MAX_SPLIT_GROWTH;
-	const RendererGaussianSplatStorage::PackedSplat *source_splats = reinterpret_cast<const RendererGaussianSplatStorage::PackedSplat *>(source->get_packed_splats().ptr());
+	const RendererGaussianSplatStorage::PackedSplat *source_splats = reinterpret_cast<const RendererGaussianSplatStorage::PackedSplat *>(source_data.splats.ptr());
 	lit_splats.reserve(source_count + max_split_count + max_split_count / (GaussianSplatPainter::SPLIT_COUNT - 1));
 	lit_splats.resize(source_count);
 	for (uint32_t i = 0; i < source_count; i++) {
@@ -1460,7 +1464,7 @@ Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, c
 		const Vector3 tint = GaussianSplatPainter::get_tint(captured_light + lit.light * node->get_scene_light_energy());
 		splats_write[index] = lit.splat;
 		uint32_t *splat_sh = sh_write + uint64_t(index) * (sh_stride / sizeof(uint32_t));
-		memcpy(splat_sh, source->get_packed_sh().ptr() + uint64_t(lit.source) * sh_stride, sh_stride);
+		memcpy(splat_sh, source_data.sh.ptr() + uint64_t(lit.source) * sh_stride, sh_stride);
 		GaussianSplatPainter::paint(tint, sh_degree, splats_write[index], splat_sh);
 		paint_write[index].tint = RendererGaussianSplatStorage::pack_tint(tint);
 		// The renderer transforms it like a position, so that it's right again in the scene.

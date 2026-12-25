@@ -3031,6 +3031,11 @@
 			The number of Gaussian splats that are drawn at most in each viewport. If more of them are in view, all [GaussianSplat3D] nodes use a lower level of detail until they fit. This limits the time that splats take to render, and the memory needed for it. If set to [code]0[/code], the level of detail only depends on the distance, see [member GaussianSplat3D.lod_bias].
 			[b]Note:[/b] Splats that were imported with an older version of the engine have no levels of detail. Import them again to generate them.
 		</member>
+		<member name="rendering/gaussian_splatting/streaming/memory_budget_mb" type="int" setter="" getter="" default="256">
+			The video memory for Gaussian splats, in megabytes. All [GaussianSplatData] resources that are loaded share it. If they don't fit, only the splats that matter for the current view are loaded, and the others are read from the file when the camera gets closer. Meanwhile, a lower level of detail is displayed instead. This also limits the detail if the budget isn't enough for everything in view, but there are never holes.
+			[b]Note:[/b] Only [code].gsplat[/code] files are streamed, which is what importing and baking light result in. Splats from other files, or that were imported with an older version of the engine, are always loaded as a whole, and aren't part of the budget.
+			[b]Note:[/b] Views that are only rendered once can be missing detail, such as those of a [ReflectionProbe] with [constant ReflectionProbe.UPDATE_ONCE] or a [SubViewport] with [constant SubViewport.UPDATE_ONCE]. Use a budget that is large enough for all splats, or render them for longer.
+		</member>
 		<member name="rendering/gl_compatibility/driver" type="String" setter="" getter="" default="&quot;opengl3&quot;">
 			Sets the driver to be used by the renderer when using the Compatibility renderer. Editing this property has no effect in the default configuration, as first-party platforms each have platform-specific overrides. Use those overrides to configure the driver for each platform.
 			This can be overridden using the [code]--rendering-driver &lt;driver&gt;[/code] command line argument.

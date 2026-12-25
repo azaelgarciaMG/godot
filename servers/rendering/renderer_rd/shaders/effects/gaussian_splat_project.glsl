@@ -45,6 +45,7 @@ struct VisibleChunk {
 	uint first_splat;
 	uint splat_count;
 	float weight; // Below 1 while fading to another level of detail, which is drawn at the same time.
+	uint first_sh; // In 32-bit words.
 };
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer VisibleChunks {
@@ -120,18 +121,17 @@ vec4 unpack_rotation(uint p_rotation) {
 }
 
 // Normalized to the scale of the splat. The constant term isn't included, so coefficients start at 1.
-vec3 get_sh(uint p_splat, uint p_coefficient) {
-	uint base = p_splat * params.sh_stride;
+vec3 get_sh(uint p_base, uint p_coefficient) {
 	uint first = (p_coefficient - 1) * 3;
 	vec3 value;
 	for (uint i = 0; i < 3; i++) {
 		uint index = first + i;
-		value[i] = float((spherical_harmonics.data[base + (index >> 3)] >> ((index & 7u) * 4)) & 15u);
+		value[i] = float((spherical_harmonics.data[p_base + (index >> 3)] >> ((index & 7u) * 4)) & 15u);
 	}
 	return value / SH_QUANTIZED_MAX - 1.0;
 }
 
-vec3 evaluate_color(uint p_splat, vec3 p_constant, float p_sh_scale, vec3 p_direction) {
+vec3 evaluate_color(uint p_sh_base, vec3 p_constant, float p_sh_scale, vec3 p_direction) {
 	float x = p_direction.x;
 	float y = p_direction.y;
 	float z = p_direction.z;
@@ -139,7 +139,7 @@ vec3 evaluate_color(uint p_splat, vec3 p_constant, float p_sh_scale, vec3 p_dire
 	vec3 color = vec3(0.0);
 
 	if (params.sh_degree >= 1) {
-		color += 0.4886025119029199 * (-y * get_sh(p_splat, 1) + z * get_sh(p_splat, 2) - x * get_sh(p_splat, 3));
+		color += 0.4886025119029199 * (-y * get_sh(p_sh_base, 1) + z * get_sh(p_sh_base, 2) - x * get_sh(p_sh_base, 3));
 	}
 
 	float xx = x * x;
@@ -147,19 +147,19 @@ vec3 evaluate_color(uint p_splat, vec3 p_constant, float p_sh_scale, vec3 p_dire
 	float zz = z * z;
 
 	if (params.sh_degree >= 2) {
-		color += 1.0925484305920792 * (x * y * get_sh(p_splat, 4) - y * z * get_sh(p_splat, 5) - x * z * get_sh(p_splat, 7));
-		color += 0.31539156525252005 * (2.0 * zz - xx - yy) * get_sh(p_splat, 6);
-		color += 0.5462742152960396 * (xx - yy) * get_sh(p_splat, 8);
+		color += 1.0925484305920792 * (x * y * get_sh(p_sh_base, 4) - y * z * get_sh(p_sh_base, 5) - x * z * get_sh(p_sh_base, 7));
+		color += 0.31539156525252005 * (2.0 * zz - xx - yy) * get_sh(p_sh_base, 6);
+		color += 0.5462742152960396 * (xx - yy) * get_sh(p_sh_base, 8);
 	}
 
 	if (params.sh_degree >= 3) {
-		color -= 0.5900435899266435 * y * (3.0 * xx - yy) * get_sh(p_splat, 9);
-		color += 2.890611442640554 * x * y * z * get_sh(p_splat, 10);
-		color -= 0.4570457994644658 * y * (4.0 * zz - xx - yy) * get_sh(p_splat, 11);
-		color += 0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * get_sh(p_splat, 12);
-		color -= 0.4570457994644658 * x * (4.0 * zz - xx - yy) * get_sh(p_splat, 13);
-		color += 1.445305721320277 * z * (xx - yy) * get_sh(p_splat, 14);
-		color -= 0.5900435899266435 * x * (xx - 3.0 * yy) * get_sh(p_splat, 15);
+		color -= 0.5900435899266435 * y * (3.0 * xx - yy) * get_sh(p_sh_base, 9);
+		color += 2.890611442640554 * x * y * z * get_sh(p_sh_base, 10);
+		color -= 0.4570457994644658 * y * (4.0 * zz - xx - yy) * get_sh(p_sh_base, 11);
+		color += 0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * get_sh(p_sh_base, 12);
+		color -= 0.4570457994644658 * x * (4.0 * zz - xx - yy) * get_sh(p_sh_base, 13);
+		color += 1.445305721320277 * z * (xx - yy) * get_sh(p_sh_base, 14);
+		color -= 0.5900435899266435 * x * (xx - 3.0 * yy) * get_sh(p_sh_base, 15);
 	}
 
 	return vec3(0.5) + 0.28209479177387814 * p_constant + color * p_sh_scale;
@@ -263,7 +263,7 @@ void main() {
 
 	vec2 color_b_sh_scale = unpackHalf2x16(splat.color_b_sh_scale);
 	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
-	vec3 color = evaluate_color(index, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
+	vec3 color = evaluate_color(chunk.first_sh + gl_LocalInvocationIndex * params.sh_stride, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
 
 #ifdef USE_PAINT
 	vec3 original_color = color;
