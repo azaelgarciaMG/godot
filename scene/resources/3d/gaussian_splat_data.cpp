@@ -31,7 +31,6 @@
 #include "gaussian_splat_data.h"
 
 #include "core/object/class_db.h"
-#include "core/templates/hashfuncs.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/storage/gaussian_splat_storage.h"
 
@@ -52,7 +51,6 @@ Error GaussianSplatData::set_packed_data(int p_splat_count, int p_sh_degree, con
 	chunks = p_chunks;
 	paint = p_paint;
 	bake_settings = Dictionary();
-	splats_hash = 0;
 
 	RS::get_singleton()->gaussian_splat_set_data(gaussian_splat, packed_count, sh_degree, splats, sh, aabb, chunks, paint);
 	emit_changed();
@@ -66,13 +64,6 @@ void GaussianSplatData::set_bake_settings(const Dictionary &p_settings) {
 
 int GaussianSplatData::get_packed_splat_count() const {
 	return splats.size() / sizeof(RendererGaussianSplatStorage::PackedSplat);
-}
-
-uint32_t GaussianSplatData::get_splats_hash() const {
-	if (splats_hash == 0) {
-		splats_hash = MAX(hash_murmur3_buffer(splats.ptr(), splats.size()), 1u);
-	}
-	return splats_hash;
 }
 
 void GaussianSplatData::_set_data(const Dictionary &p_data) {

@@ -215,32 +215,6 @@ public:
 	static float apply_tint(float p_color, float p_tint) { return (p_color + TINT_OFFSET) * p_tint - TINT_OFFSET; }
 	static float remove_tint(float p_color, float p_tint) { return (p_color + TINT_OFFSET) / p_tint - TINT_OFFSET; }
 
-	// Baked light is a grid of cells, which is transformed from the unit cube. There are several textures, one
-	// after the other. All of them have 4 bytes per cell, and those of indirect light have half the resolution:
-	// - Light that comes straight from lights, as RGBE9995. This is what a surface facing it receives.
-	// - Average direction towards that light for each color channel, along the axes of the grid and as signed
-	//   normalized values. It's shorter than 1 when light comes from different directions.
-	// - Light reflected by surfaces, as RGBE9995. This is the average of what surfaces facing any direction receive.
-	// - Average direction towards that light.
-	enum BakedLightTexture {
-		BAKED_LIGHT_TEXTURE_DIRECT,
-		BAKED_LIGHT_TEXTURE_DIRECT_DIRECTION_RED,
-		BAKED_LIGHT_TEXTURE_DIRECT_DIRECTION_GREEN,
-		BAKED_LIGHT_TEXTURE_DIRECT_DIRECTION_BLUE,
-		BAKED_LIGHT_TEXTURE_INDIRECT,
-		BAKED_LIGHT_TEXTURE_INDIRECT_DIRECTION,
-		BAKED_LIGHT_TEXTURE_MAX,
-	};
-
-	static Vector3i get_indirect_light_size(const Vector3i &p_size) {
-		return Vector3i((p_size.x + 1) / 2, (p_size.y + 1) / 2, (p_size.z + 1) / 2);
-	}
-
-	static uint64_t get_baked_light_size(const Vector3i &p_size) {
-		const Vector3i indirect_size = get_indirect_light_size(p_size);
-		return (uint64_t(p_size.x) * p_size.y * p_size.z * BAKED_LIGHT_TEXTURE_INDIRECT + uint64_t(indirect_size.x) * indirect_size.y * indirect_size.z * (BAKED_LIGHT_TEXTURE_MAX - BAKED_LIGHT_TEXTURE_INDIRECT)) * sizeof(uint32_t);
-	}
-
 	// Octahedral mapping. 0 means that there is none.
 	static uint32_t pack_normal(const Vector3 &p_normal) {
 		const Vector2 encoded = p_normal.octahedron_encode();
@@ -266,8 +240,6 @@ public:
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {}
-	// Normals are optional. There is one for each splat, see pack_normal().
-	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

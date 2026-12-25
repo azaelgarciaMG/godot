@@ -140,13 +140,11 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 		baked->set_path(p_path, true);
 	}
 
-	if (node->get_splats() != baked || node->get_baked_light().is_valid()) {
+	if (node->get_splats() != baked) {
 		EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
 		undo_redo->create_action(TTR("Bake Gaussian Splat Light"));
 		undo_redo->add_do_property(node, "splats", baked);
-		undo_redo->add_do_property(node, "baked_light", Ref<GaussianSplatBakedLight>());
 		undo_redo->add_undo_property(node, "splats", node->get_splats());
-		undo_redo->add_undo_property(node, "baked_light", node->get_baked_light());
 		undo_redo->commit_action();
 	}
 

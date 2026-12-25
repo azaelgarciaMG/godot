@@ -64,10 +64,8 @@ float pack_lighting_index(float p_distance, uint p_index) {
 // What lights in the scene need to know about a splat, besides what is in ProjectedSplat.
 struct SplatSurface {
 	uint slope; // Change of the distance per pixel, as half floats.
-#ifdef USE_BAKED_NORMALS
-	uint normal; // In view space, see pack_normal().
-#endif
 #ifdef USE_PAINT
+	uint normal; // In view space, see pack_normal().
 	uint original_color_rg; // Without baked light. Half floats, sRGB-encoded.
 	uint original_color_b;
 #endif

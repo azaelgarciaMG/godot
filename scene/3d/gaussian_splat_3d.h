@@ -31,14 +31,12 @@
 #pragma once
 
 #include "scene/3d/visual_instance_3d.h"
-#include "scene/resources/3d/gaussian_splat_baked_light.h"
 #include "scene/resources/3d/gaussian_splat_data.h"
 
 class GaussianSplat3D : public VisualInstance3D {
 	GDCLASS(GaussianSplat3D, VisualInstance3D);
 
 	Ref<GaussianSplatData> splats;
-	Ref<GaussianSplatBakedLight> baked_light;
 	Color captured_light_color = Color(1, 1, 1);
 	float captured_light_energy = 1.0;
 	float scene_light_energy = 1.0;
@@ -50,7 +48,6 @@ class GaussianSplat3D : public VisualInstance3D {
 	int bake_bounces = 3;
 
 	void _splats_changed();
-	void _update_baked_light();
 	void _update_lighting();
 
 protected:
@@ -74,9 +71,6 @@ public:
 
 	void set_lod_bias(float p_bias);
 	float get_lod_bias() const;
-
-	void set_baked_light(const Ref<GaussianSplatBakedLight> &p_baked_light);
-	Ref<GaussianSplatBakedLight> get_baked_light() const;
 
 	void set_bake_cell_size(float p_size);
 	float get_bake_cell_size() const;

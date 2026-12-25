@@ -46,7 +46,6 @@ class GaussianSplatData : public Resource {
 	Vector<uint8_t> chunks;
 	Vector<uint8_t> paint;
 	Dictionary bake_settings;
-	mutable uint32_t splats_hash = 0; // Calculated when needed.
 
 	void _set_data(const Dictionary &p_data);
 	Dictionary _get_data() const;
@@ -63,9 +62,6 @@ public:
 	const Vector<uint8_t> &get_packed_chunks() const { return chunks; }
 	const Vector<uint8_t> &get_packed_paint() const { return paint; }
 	int get_packed_splat_count() const; // Includes the lower levels of detail.
-
-	// Identifies the splats, to detect data that was made for others. It's never 0.
-	uint32_t get_splats_hash() const;
 
 	int get_splat_count() const { return splat_count; }
 	int get_sh_degree() const { return sh_degree; }

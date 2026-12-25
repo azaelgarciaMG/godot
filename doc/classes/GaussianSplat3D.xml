@@ -27,10 +27,6 @@
 		<member name="bake_splat_shadows" type="bool" setter="set_bake_splat_shadows" getter="is_baking_splat_shadows" default="false">
 			If [code]true[/code], splats also cast shadows on other splats when baking light. This is slow, and less accurate than the shadows of a mesh with the shape of the capture. It's meant for captures that don't have such a mesh. If there is one, don't use both, as surfaces would be darker than they should.
 		</member>
-		<member name="baked_light" type="GaussianSplatBakedLight" setter="set_baked_light" getter="get_baked_light">
-			The light that static lights add to the splats, as a 3D grid. [b]Bake Light[/b] doesn't create it anymore, and changes the colors of the splats instead. While this is set, lights with the [constant Light3D.BAKE_STATIC] mode don't affect the splats in real time. It's multiplied by [member scene_light_energy].
-			This is ignored if it was baked for a resource other than [member splats], or if that one was imported again from a different file. It's also ignored if [member splats] already has baked light in its colors. At most 8 nodes can use their baked light at the same time in a view. Any others are lit by static lights in real time.
-		</member>
 		<member name="captured_light_color" type="Color" setter="set_captured_light_color" getter="get_captured_light_color" default="Color(1, 1, 1, 1)">
 			Tints the original colors of the splats, for example to make them warmer or colder. This doesn't affect the light added by the scene.
 		</member>

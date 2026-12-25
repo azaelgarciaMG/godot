@@ -59,11 +59,6 @@ public:
 		float scene_light_energy = 1.0f;
 		float surface_shading = 0.0f;
 		float lod_bias = 1.0f;
-		Transform3D baked_light_transform; // From the unit cube.
-		Vector3i baked_light_size;
-		RID baked_light_textures[BAKED_LIGHT_TEXTURE_MAX]; // Null if there is none.
-		RID normal_buffer; // Same.
-		uint32_t normal_count = 0;
 	};
 
 private:
@@ -75,7 +70,6 @@ private:
 	const PagedArray<RID> *visible_instances = nullptr;
 
 	void _clear_data(GaussianSplat *p_gaussian_splat);
-	void _clear_baked_light(Instance *p_instance);
 
 public:
 	static GaussianSplatStorage *get_singleton() { return singleton; }
@@ -93,7 +87,6 @@ public:
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) override;
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) override;
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) override;
-	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals) override;
 
 	virtual void set_visible_instances(const PagedArray<RID> *p_instances) override { visible_instances = p_instances; }
 	const PagedArray<RID> *get_visible_instances() const { return visible_instances; }

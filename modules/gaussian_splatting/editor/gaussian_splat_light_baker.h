@@ -47,17 +47,22 @@ class Light3D;
 class Node;
 class StaticRaycaster;
 
-// Calculates the light that static lights add to a grid around the splats, including the shadows of static
-// geometry and optionally of the splats themselves, and light reflected by them.
+// Paints the light that static lights add to the splats into their colors, including the shadows of static geometry
+// and optionally of the splats themselves, and light reflected by them.
 //
 // Lights work like in gaussian_splat_composite.glsl, so splats look the same after baking. The difference is
-// that shadows are traced, which makes them as soft as the size of the light says. Only cells close to splats
-// have any light. The steps are:
+// that shadows are traced, which makes them as soft as the size of the light says.
+//
+// Reflected light changes slowly, so it's calculated in a grid around the splats:
 // - Splats are turned into a grid with their density, and another one with their color.
-// - Light that comes straight from lights is calculated for each cell, together with its direction.
+// - Light that comes straight from lights is calculated for each cell close to splats, together with its direction.
 // - Rays in all directions look for the surfaces that each cell sees. They reflect the light of the cell in
 //   front of them, with the color of the splats. This repeats for each bounce.
-// If there is a mesh of the capture, each splat also gets the direction that its surface is facing from it.
+//
+// Then each splat gets light:
+// - If there is a mesh of the capture, it says which direction the surface of the splat is facing.
+// - Light that comes straight from lights is calculated for the splat itself, and reflected light is taken from the grid.
+// - Large splats are split where the light changes, and the new ones get their own light.
 class GaussianSplatLightBaker {
 public:
 	// Returns whether to cancel.
@@ -119,7 +124,7 @@ private:
 	static constexpr int MAX_AXIS_CELLS = 1024;
 	// Surfaces are where the opacity along a cell is higher than this.
 	static constexpr float MIN_SURFACE_DENSITY = 0.05f;
-	// Cells this far away from surfaces have light. The renderer reads it at a distance.
+	// Cells this far away from surfaces have light, as it's taken from a distance.
 	static constexpr int SURFACE_MARGIN = 3;
 	// Rays start this many cells away, so that they don't hit the surface that they come from.
 	static constexpr float RAY_OFFSET = 1.5f;
@@ -200,7 +205,6 @@ private:
 	GaussianSplatTracer tracer;
 	GaussianSplatSurfaces surfaces;
 	LocalVector<Vector3> smooth_normals; // For each triangle of the surfaces.
-	LocalVector<uint32_t> normals; // Per splat.
 	LocalVector<LitSplat> lit_splats;
 	uint32_t first_lit_splat = 0;
 	LocalVector<VoteSplat> vote_order;
@@ -238,6 +242,8 @@ private:
 	bool _find_cell(const Vector3 &p_position, Vector3i &r_cell) const;
 	float _get_density(const Vector3i &p_cell) const;
 
+	static Vector3i _get_indirect_size(const Vector3i &p_size) { return (p_size + Vector3i(1, 1, 1)) / 2; }
+
 	// Replaces cells without a weight, which is the alpha, by the average of the closest ones that have it.
 	static void _fill_empty_cells(LocalVector<Color> &r_cells, const Vector3i &p_size);
 
@@ -257,14 +263,11 @@ private:
 	void _smooth(LocalVector<IndirectCell> &r_cells);
 	bool _smooth_surfaces(StepFunction p_step, void *p_userdata);
 	void _smooth_normals_block(uint32_t p_index, void *p_userdata);
-	void _find_normals_block(uint32_t p_index, void *p_userdata);
-	// Leaves them empty if there aren't enough surfaces. Returns false if it was canceled.
-	bool _find_normals(StepFunction p_step, void *p_userdata);
 	// Returns false if it was canceled.
 	bool _run(void (GaussianSplatLightBaker::*p_method)(uint32_t, void *), uint32_t p_count, float p_from, float p_to, const String &p_description, StepFunction p_step, void *p_userdata);
 	bool _run_with_light(void (GaussianSplatLightBaker::*p_method)(uint32_t, void *), uint32_t p_light, uint32_t p_count, float p_from, float p_to, StepFunction p_step, void *p_userdata);
 
-	bool _prepare(GaussianSplat3D *p_node, Node *p_root, bool p_painting, StepFunction p_step, void *p_userdata, String &r_error);
+	bool _prepare(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
 	bool _bake_grid(float p_from, float p_to, StepFunction p_step, void *p_userdata);
 
 	// The columns are the axes of the splat, with the length of the standard deviation.
@@ -281,9 +284,8 @@ private:
 	uint32_t _split_splats(uint32_t p_first, uint32_t p_max_count);
 
 public:
-	// Returns null in case of an error, or without one if it was canceled.
-	Ref<GaussianSplatBakedLight> bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
-	// Same, but the result are splats with the light in their colors. The source can't have any baked light.
+	// Returns splats with the light in their colors. The source can't have any baked light. The result is null in case
+	// of an error, or without one if it was canceled.
 	Ref<GaussianSplatData> paint(GaussianSplat3D *p_node, const Ref<GaussianSplatData> &p_source, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
 
 	int get_split_count() const { return split_count; }

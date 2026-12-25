@@ -991,7 +991,6 @@ public:
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC5(instance_set_gaussian_splat_lighting, RID, const Color &, float, float, float)
-	FUNC5(instance_set_gaussian_splat_baked_light, RID, const Transform3D &, const Vector3i &, const Vector<uint8_t> &, const Vector<uint8_t> &)
 
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
 	FUNC2(instance_geometry_set_lod_bias, RID, float)

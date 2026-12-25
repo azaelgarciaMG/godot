@@ -34,48 +34,28 @@ layout(set = 0, binding = 2, std140) uniform View {
 }
 view;
 
-#define BAKED_LIGHT_NONE 0
-#define BAKED_LIGHT_IN_COLOR 0xFFFFFFFFu // The splats have paint.
-
 // Must match GaussianSplats::LightingSettings.
 struct LightingSettings {
 	float scene_light_energy;
 	uint layer_mask;
-	uint baked_light; // Index of the grid plus 1, or one of the following. It includes static lights.
+	bool has_baked_light; // The color already includes static lights.
 	float surface_shading; // How much light depends on the direction that surfaces face.
 	vec3 captured_light; // Multiplies the color.
 	bool use_baked_normals; // Instead of estimating them.
 };
 
-// Must match GaussianSplats::BakedLightGrid.
-struct BakedLightGrid {
-	mat4 view_to_grid; // To the unit cube.
-	vec3 extents;
-	float normal_offset; // How far in front of the surface light is taken from.
-	vec3 indirect_scale; // From texture coordinates of direct light to those of indirect light.
-	float pad;
-};
-
 layout(set = 0, binding = 3, std140) uniform Lighting {
 	LightingSettings data[MAX_LIGHTING_SETTINGS];
-	BakedLightGrid grids[MAX_BAKED_LIGHTS];
 }
 lighting;
 
-// See RendererGaussianSplatStorage for what each of them has.
-#define BAKED_LIGHT_TEXTURES 6
-layout(set = 0, binding = 5) uniform texture3D baked_light_textures[MAX_BAKED_LIGHTS * BAKED_LIGHT_TEXTURES];
-
 #ifndef MODE_NORMALS
-layout(set = 0, binding = 6) uniform sampler2D source_normals;
-#endif
-
-#ifdef USE_BAKED_NORMALS
-layout(set = 0, binding = 7) uniform usampler2D source_baked_normals;
+layout(set = 0, binding = 4) uniform sampler2D source_normals;
 #endif
 
 #ifdef USE_PAINT
-layout(set = 0, binding = 8) uniform sampler2D source_original_color;
+layout(set = 0, binding = 5) uniform usampler2D source_baked_normals;
+layout(set = 0, binding = 6) uniform sampler2D source_original_color;
 #endif
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -362,12 +342,8 @@ vec3 get_area_light(LightData p_light, vec3 p_position, vec3 p_normal, float p_s
 	return p_light.color * texture_color * (diffuse / M_TAU * attenuation);
 }
 
-bool has_grid(LightingSettings p_settings) {
-	return p_settings.baked_light != BAKED_LIGHT_NONE && p_settings.baked_light != BAKED_LIGHT_IN_COLOR;
-}
-
 bool affects_splats(uint p_light_mask, uint p_bake_mode, LightingSettings p_settings) {
-	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.baked_light == BAKED_LIGHT_NONE || p_bake_mode != LIGHT_BAKE_STATIC);
+	return (p_light_mask & p_settings.layer_mask) != 0 && (!p_settings.has_baked_light || p_bake_mode != LIGHT_BAKE_STATIC);
 }
 
 vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, LightingSettings p_settings) {
@@ -493,7 +469,7 @@ bool has_scene_light(vec3 p_position, LightingSettings p_settings) {
 }
 
 bool needs_estimated_normal(vec3 p_position, LightingSettings p_settings) {
-	return p_settings.surface_shading > 0.0 && !p_settings.use_baked_normals && (has_grid(p_settings) || has_scene_light(p_position, p_settings));
+	return p_settings.surface_shading > 0.0 && !p_settings.use_baked_normals && has_scene_light(p_position, p_settings);
 }
 
 // Splats only have normals if they were baked, and their shortest axis isn't a good replacement. Instead, this fits
@@ -660,7 +636,7 @@ vec4 get_estimated_normal(vec3 p_position) {
 	return weight_sum > 0.0 ? vec4(normalize(sum.xyz), sum.w / weight_sum) : vec4(0.0);
 }
 
-#ifdef USE_BAKED_NORMALS
+#ifdef USE_PAINT
 
 vec4 get_baked_normal() {
 	uint normal = texelFetch(source_baked_normals, ivec2(frag_coord), 0).r;
@@ -679,53 +655,12 @@ vec4 get_normal(vec3 p_position, LightingSettings p_settings) {
 	if (p_settings.surface_shading <= 0.0) {
 		return vec4(0.0);
 	}
-#ifdef USE_BAKED_NORMALS
+#ifdef USE_PAINT
 	if (p_settings.use_baked_normals) {
 		return get_baked_normal();
 	}
 #endif
 	return get_estimated_normal(p_position);
-}
-
-vec4 sample_baked_light(uint p_texture, vec3 p_coord) {
-	return textureLod(sampler3D(baked_light_textures[p_texture], linear_sampler_with_mipmaps), p_coord, 0.0);
-}
-
-vec3 get_baked_light(uint p_index, vec3 p_position, vec4 p_normal, float p_surface_shading) {
-	BakedLightGrid grid = lighting.grids[p_index];
-
-	// The camera is always in front of the surface, which has to be enough if the normal isn't known.
-	bool orthogonal = view.data.projection[2][3] == 0.0;
-	vec3 to_camera = orthogonal ? vec3(0.0, 0.0, 1.0) : -normalize(p_position);
-	vec3 offset = normalize(mix(to_camera, p_normal.xyz, p_normal.w)) * grid.normal_offset;
-	vec3 coord = (grid.view_to_grid * vec4(p_position + offset, 1.0)).xyz;
-	vec3 indirect_coord = coord * grid.indirect_scale;
-
-	// The index has to be the same for all pixels, so go through all of them.
-	vec3 direct = vec3(0.0);
-	mat3 direct_directions = mat3(0.0);
-	vec3 indirect = vec3(0.0);
-	vec3 indirect_direction = vec3(0.0);
-	for (uint i = 0; i < MAX_BAKED_LIGHTS; i++) {
-		if (i == p_index) {
-			direct = sample_baked_light(i * BAKED_LIGHT_TEXTURES, coord).rgb;
-			for (uint j = 0; j < 3; j++) {
-				direct_directions[j] = sample_baked_light(i * BAKED_LIGHT_TEXTURES + 1 + j, coord).xyz;
-			}
-			indirect = sample_baked_light(i * BAKED_LIGHT_TEXTURES + 4, indirect_coord).rgb;
-			indirect_direction = sample_baked_light(i * BAKED_LIGHT_TEXTURES + 5, indirect_coord).xyz;
-			break;
-		}
-	}
-
-	// Light that comes from a single direction depends on the angle to it. What comes from everywhere reaches
-	// a surface with a quarter of the strength on average.
-	float shading = p_surface_shading * p_normal.w;
-	vec3 normal = mat3(grid.view_to_grid) * p_normal.xyz * grid.extents;
-	vec3 spread = max(1.0 - vec3(length(direct_directions[0]), length(direct_directions[1]), length(direct_directions[2])), 0.0);
-	direct *= mix(vec3(1.0), max(normal * direct_directions, 0.0) + 0.25 * spread, shading);
-	indirect *= max(1.0 + 2.0 * shading * dot(normal, indirect_direction), 0.0);
-	return direct + indirect;
 }
 
 #endif // MODE_NORMALS
@@ -768,9 +703,6 @@ void main() {
 		vec3 position = get_view_position(frag_coord, surface_distance);
 		vec4 normal = get_normal(position, settings);
 		vec3 scene_light = get_scene_light(position, normal.xyz, settings.surface_shading * normal.w, settings);
-		if (has_grid(settings)) {
-			scene_light += get_baked_light(settings.baked_light - 1, position, normal, settings.surface_shading);
-		}
 		// Negative lights can't remove more than what is there.
 		color.rgb = max(color.rgb + original_color * scene_light * settings.scene_light_energy, vec3(0.0));
 	}

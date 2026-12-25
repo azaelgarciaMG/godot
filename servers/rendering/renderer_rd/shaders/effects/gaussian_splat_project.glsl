@@ -69,16 +69,12 @@ layout(set = 1, binding = 1, std430) restrict readonly buffer SphericalHarmonics
 }
 spherical_harmonics;
 
-#ifdef USE_BAKED_NORMALS
-// What it has depends on the splats. If they don't have any of it, this is only a dummy.
-layout(set = 1, binding = 2, std430) restrict readonly buffer Extras {
-	uint data[];
+#ifdef USE_PAINT
+// See RendererGaussianSplatStorage::PackedPaint. This is only a dummy if the splats don't have it.
+layout(set = 1, binding = 2, std430) restrict readonly buffer Paint {
+	uvec2 data[];
 }
-extras;
-
-#define EXTRA_NONE 0
-#define EXTRA_NORMALS 1 // See GaussianSplatBakedLight.
-#define EXTRA_PAINT 2 // See RendererGaussianSplatStorage::PackedPaint.
+paint;
 #endif
 
 layout(push_constant, std430) uniform Params {
@@ -88,7 +84,7 @@ layout(push_constant, std430) uniform Params {
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
-	uint extra_type;
+	bool has_paint;
 	vec3 captured_light; // Only without lighting, which applies it for each pixel.
 	float pad2;
 }
@@ -271,8 +267,8 @@ void main() {
 
 #ifdef USE_PAINT
 	vec3 original_color = color;
-	if (params.extra_type == EXTRA_PAINT) {
-		original_color = (color + 0.055) / unpack_tint(extras.data[index * 2]) - 0.055;
+	if (params.has_paint) {
+		original_color = (color + 0.055) / unpack_tint(paint.data[index].x) - 0.055;
 	}
 	original_color = max(original_color, vec3(0.0));
 #endif
@@ -296,13 +292,8 @@ void main() {
 
 	SplatSurface surface;
 	surface.slope = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
-#ifdef USE_BAKED_NORMALS
-	uint baked_normal = 0;
-	if (params.extra_type == EXTRA_PAINT) {
-		baked_normal = extras.data[index * 2 + 1];
-	} else if (params.extra_type == EXTRA_NORMALS) {
-		baked_normal = extras.data[index];
-	}
+#ifdef USE_PAINT
+	uint baked_normal = params.has_paint ? paint.data[index].y : 0;
 	surface.normal = 0;
 	if (baked_normal != 0) {
 		vec3 normal = unpack_normal(baked_normal);
@@ -315,8 +306,6 @@ void main() {
 		normal = mix(mirrored_normal, -normal, smoothstep(0.1, 0.3, facing_away));
 		surface.normal = pack_normal(normal);
 	}
-#endif
-#ifdef USE_PAINT
 	surface.original_color_rg = packHalf2x16(original_color.rg);
 	surface.original_color_b = packHalf2x16(vec2(original_color.b, 0.0));
 #endif

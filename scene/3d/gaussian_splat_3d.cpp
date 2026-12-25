@@ -37,7 +37,7 @@
 
 void GaussianSplat3D::_splats_changed() {
 	update_gizmos();
-	_update_baked_light();
+	update_configuration_warnings();
 }
 
 void GaussianSplat3D::set_splats(const Ref<GaussianSplatData> &p_splats) {
@@ -117,35 +117,6 @@ float GaussianSplat3D::get_lod_bias() const {
 	return lod_bias;
 }
 
-void GaussianSplat3D::_update_baked_light() {
-	const bool use = baked_light.is_valid() && baked_light->is_made_for(splats);
-	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), use ? baked_light->get_grid_transform() : Transform3D(), use ? baked_light->get_grid_size() : Vector3i(), use ? baked_light->get_grid_data() : Vector<uint8_t>(), use ? baked_light->get_normals() : Vector<uint8_t>());
-	update_configuration_warnings();
-}
-
-void GaussianSplat3D::set_baked_light(const Ref<GaussianSplatBakedLight> &p_baked_light) {
-	if (baked_light == p_baked_light) {
-		return;
-	}
-
-	const Callable changed_callback = callable_mp(this, &GaussianSplat3D::_update_baked_light);
-	if (baked_light.is_valid()) {
-		baked_light->disconnect_changed(changed_callback);
-	}
-
-	baked_light = p_baked_light;
-
-	if (baked_light.is_valid()) {
-		baked_light->connect_changed(changed_callback);
-	}
-
-	_update_baked_light();
-}
-
-Ref<GaussianSplatBakedLight> GaussianSplat3D::get_baked_light() const {
-	return baked_light;
-}
-
 void GaussianSplat3D::set_bake_cell_size(float p_size) {
 	bake_cell_size = MAX(p_size, 0.001f);
 }
@@ -190,13 +161,7 @@ PackedStringArray GaussianSplat3D::get_configuration_warnings() const {
 	}
 	if (splats.is_null()) {
 		warnings.push_back(RTR("Nothing is visible because no splats have been assigned. Import a Gaussian splat PLY file and assign it to the \"splats\" property."));
-	} else if (baked_light.is_valid() && baked_light->get_grid_data().is_empty()) {
-		warnings.push_back(RTR("The baked light is empty, or was baked with a previous version of the engine. Bake the lights again."));
-	} else if (baked_light.is_valid() && !baked_light->is_made_for(splats)) {
-		warnings.push_back(RTR("The baked light is ignored because it was made for different splats. Bake the lights again."));
-	}
-
-	if (splats.is_valid() && splats->has_baked_light()) {
+	} else if (splats->has_baked_light()) {
 		const Dictionary bake_settings = splats->get_bake_settings();
 		const Dictionary settings = get_light_settings();
 		for (const KeyValue<Variant, Variant> &kv : settings) {
@@ -228,9 +193,6 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_lod_bias", "bias"), &GaussianSplat3D::set_lod_bias);
 	ClassDB::bind_method(D_METHOD("get_lod_bias"), &GaussianSplat3D::get_lod_bias);
 
-	ClassDB::bind_method(D_METHOD("set_baked_light", "baked_light"), &GaussianSplat3D::set_baked_light);
-	ClassDB::bind_method(D_METHOD("get_baked_light"), &GaussianSplat3D::get_baked_light);
-
 	ClassDB::bind_method(D_METHOD("set_bake_cell_size", "size"), &GaussianSplat3D::set_bake_cell_size);
 	ClassDB::bind_method(D_METHOD("get_bake_cell_size"), &GaussianSplat3D::get_bake_cell_size);
 
@@ -248,7 +210,6 @@ void GaussianSplat3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scene_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_scene_light_energy", "get_scene_light_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_surface_shading", "get_surface_shading");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_bias", PROPERTY_HINT_RANGE, "0.02,4,0.01,or_greater,exp"), "set_lod_bias", "get_lod_bias");
-	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_light", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatBakedLight::get_class_static()), "set_baked_light", "get_baked_light");
 
 	ADD_GROUP("Bake", "bake_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bake_cell_size", PROPERTY_HINT_RANGE, "0.01,0.5,0.001,or_greater,suffix:m"), "set_bake_cell_size", "get_bake_cell_size");

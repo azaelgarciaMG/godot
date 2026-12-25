@@ -415,7 +415,7 @@ void GaussianSplatLightBaker::_fill_empty_cells(LocalVector<Color> &r_cells, con
 	}
 
 	// Average groups of 8 cells, fill the holes that are left in the same way, and take what is missing from there.
-	const Vector3i half_size = (p_size + Vector3i(1, 1, 1)) / 2;
+	const Vector3i half_size = _get_indirect_size(p_size);
 	LocalVector<Color> half;
 	half.resize(half_size.x * half_size.y * half_size.z);
 	for (Color &cell : half) {
@@ -511,7 +511,7 @@ bool GaussianSplatLightBaker::_create_grid() {
 		cell_size *= 1.05f;
 	}
 	bounds.size = Vector3(size) * cell_size;
-	indirect_size = RendererGaussianSplatStorage::get_indirect_light_size(size);
+	indirect_size = _get_indirect_size(size);
 
 	density.resize_initialized(size.x * size.y * size.z);
 	colors.resize(indirect_size.x * indirect_size.y * indirect_size.z);
@@ -782,7 +782,8 @@ Vector3 GaussianSplatLightBaker::_trace_hit(const Vector3 &p_from, const Vector3
 	Vector3 light_reflected;
 	for (int i = 0; i < 3; i++) {
 		if (light.weights[i] > 0.0) {
-			// Same as in gaussian_splat_composite.glsl.
+			// Light that comes from a single direction depends on the angle to it. What comes from everywhere reaches
+			// a surface with a quarter of the strength on average.
 			const Vector3 direction = light.directions[i] / light.weights[i];
 			light_reflected[i] = light.light[i] * (MAX(normal.dot(direction), 0.0) + 0.25 * MAX(1.0 - direction.length(), 0.0));
 		}
@@ -926,29 +927,6 @@ void GaussianSplatLightBaker::_smooth_normals_block(uint32_t p_index, void *p_us
 	}
 }
 
-void GaussianSplatLightBaker::_find_normals_block(uint32_t p_index, void *p_userdata) {
-	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
-
-	const Transform3D transform = node->get_global_transform();
-	const Basis inverse = transform.basis.inverse();
-	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(source->get_packed_splats().ptr());
-
-	const uint32_t first = (first_block + p_index) * BLOCK_SIZE;
-	const uint32_t last = MIN(first + BLOCK_SIZE, normals.size());
-	for (uint32_t i = first; i < last; i++) {
-		const PackedSplat &splat = splats[i];
-		const Vector3 position = transform.xform(Vector3(splat.position[0], splat.position[1], splat.position[2]));
-		if (!position.is_finite()) {
-			continue;
-		}
-		const Vector3 normal = surfaces.find_normal(position, transform.basis * _get_deviation(splat));
-		if (!normal.is_zero_approx()) {
-			// The renderer transforms it like a position, so that it's right again in the scene.
-			normals[i] = RendererGaussianSplatStorage::pack_normal(inverse.xform(normal).normalized());
-		}
-	}
-}
-
 bool GaussianSplatLightBaker::_smooth_surfaces(StepFunction p_step, void *p_userdata) {
 	smooth_normals.resize(surfaces.get_triangle_count());
 	for (int i = 0; i < NORMAL_SMOOTH_PASSES; i++) {
@@ -960,35 +938,7 @@ bool GaussianSplatLightBaker::_smooth_surfaces(StepFunction p_step, void *p_user
 	return true;
 }
 
-bool GaussianSplatLightBaker::_find_normals(StepFunction p_step, void *p_userdata) {
-	if (surfaces.get_triangle_count() == 0) {
-		return true;
-	}
-	if (!_smooth_surfaces(p_step, p_userdata)) {
-		return false;
-	}
-
-	normals.resize_initialized(source->get_packed_splat_count());
-	if (!_run(&GaussianSplatLightBaker::_find_normals_block, normals.size(), 0.0f, 0.0f, TTR("Finding surfaces..."), p_step, p_userdata)) {
-		return false;
-	}
-
-	const RendererGaussianSplatStorage::PackedSplat *splats = reinterpret_cast<const RendererGaussianSplatStorage::PackedSplat *>(source->get_packed_splats().ptr());
-	uint32_t visible_count = 0;
-	uint32_t covered_count = 0;
-	for (uint32_t i = 0; i < normals.size(); i++) {
-		if (splats[i].opacity > UINT16_MAX / 10) {
-			visible_count++;
-			covered_count += normals[i] != 0;
-		}
-	}
-	if (covered_count < visible_count * MIN_SURFACE_COVERAGE) {
-		normals.reset();
-	}
-	return true;
-}
-
-bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, bool p_painting, StepFunction p_step, void *p_userdata, String &r_error) {
+bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error) {
 	node = p_node;
 	if (source.is_null() || source->get_splat_count() == 0) {
 		r_error = TTR("There are no splats to bake light for.");
@@ -1023,7 +973,7 @@ bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, bo
 		}
 	}
 	_find_nodes(p_root, true);
-	use_surfaces = p_painting && surfaces.get_triangle_count() > 0;
+	use_surfaces = surfaces.get_triangle_count() > 0;
 	if (raycaster.is_valid()) {
 		raycaster->commit();
 	}
@@ -1038,106 +988,46 @@ bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, bo
 }
 
 bool GaussianSplatLightBaker::_bake_grid(float p_from, float p_to, StepFunction p_step, void *p_userdata) {
-	const int bounces = node->get_bake_bounces();
-	const float direct_end = bounces > 0 ? Math::lerp(p_from, p_to, 0.6f) : p_to;
+	const float direct_end = Math::lerp(p_from, p_to, 0.6f);
+	const float bounce_start = Math::lerp(p_from, p_to, 0.95f);
 	for (uint32_t i = 0; i < lights.size(); i++) {
 		if (!_run_with_light(&GaussianSplatLightBaker::_bake_direct_block, i, active_cells.size(), Math::lerp(p_from, direct_end, float(i) / lights.size()), Math::lerp(p_from, direct_end, float(i + 1) / lights.size()), p_step, p_userdata)) {
 			return false;
 		}
 	}
 
-	indirect.resize_initialized(active_indirect_cells.size());
-	if (bounces > 0) {
-		const float bounce_start = Math::lerp(p_from, p_to, 0.95f);
-		_find_empty_distances();
-		hits.resize_initialized(active_indirect_cells.size() * BOUNCE_DIRECTIONS);
-		reflected.resize(active_indirect_cells.size());
-		next_indirect.resize(active_indirect_cells.size());
-		smooth_weights.resize(active_indirect_cells.size());
-		for (uint32_t i = 0; i < active_indirect_cells.size(); i++) {
-			// Light doesn't go through walls. The cells in them still need a value, so they are never at 0.
-			const Vector3i cell = _get_cell(active_indirect_cells[i], indirect_size) * 2;
-			float optical_depth = 0.0f;
-			for (int j = 0; j < 8; j++) {
-				optical_depth += _get_density(cell + Vector3i(j & 1, (j >> 1) & 1, j >> 2)) * cell_size * 0.25f;
-			}
-			smooth_weights[i] = Math::exp(-optical_depth) + 0.01f;
+	_find_empty_distances();
+	hits.resize_initialized(active_indirect_cells.size() * BOUNCE_DIRECTIONS);
+	reflected.resize(active_indirect_cells.size());
+	next_indirect.resize(active_indirect_cells.size());
+	smooth_weights.resize(active_indirect_cells.size());
+	for (uint32_t i = 0; i < active_indirect_cells.size(); i++) {
+		// Light doesn't go through walls. The cells in them still need a value, so they are never at 0.
+		const Vector3i cell = _get_cell(active_indirect_cells[i], indirect_size) * 2;
+		float optical_depth = 0.0f;
+		for (int j = 0; j < 8; j++) {
+			optical_depth += _get_density(cell + Vector3i(j & 1, (j >> 1) & 1, j >> 2)) * cell_size * 0.25f;
 		}
+		smooth_weights[i] = Math::exp(-optical_depth) + 0.01f;
+	}
 
-		if (!_run(&GaussianSplatLightBaker::_find_hits_block, active_indirect_cells.size(), direct_end, bounce_start, TTR("Baking reflected light..."), p_step, p_userdata)) {
+	if (!_run(&GaussianSplatLightBaker::_find_hits_block, active_indirect_cells.size(), direct_end, bounce_start, TTR("Baking reflected light..."), p_step, p_userdata)) {
+		return false;
+	}
+	_smooth(reflected);
+	indirect = reflected;
+	for (int i = 1; i < node->get_bake_bounces(); i++) {
+		if (!_run(&GaussianSplatLightBaker::_bake_indirect_block, active_indirect_cells.size(), bounce_start, p_to, TTR("Baking reflected light..."), p_step, p_userdata)) {
 			return false;
 		}
-		_smooth(reflected);
-		indirect = reflected;
-		for (int i = 1; i < bounces; i++) {
-			if (!_run(&GaussianSplatLightBaker::_bake_indirect_block, active_indirect_cells.size(), bounce_start, p_to, TTR("Baking reflected light..."), p_step, p_userdata)) {
-				return false;
-			}
-			_smooth(next_indirect);
-			for (uint32_t j = 0; j < indirect.size(); j++) {
-				indirect[j].light = reflected[j].light + next_indirect[j].light;
-				indirect[j].direction = reflected[j].direction + next_indirect[j].direction;
-				indirect[j].weight = reflected[j].weight + next_indirect[j].weight;
-			}
+		_smooth(next_indirect);
+		for (uint32_t j = 0; j < indirect.size(); j++) {
+			indirect[j].light = reflected[j].light + next_indirect[j].light;
+			indirect[j].direction = reflected[j].direction + next_indirect[j].direction;
+			indirect[j].weight = reflected[j].weight + next_indirect[j].weight;
 		}
 	}
 	return true;
-}
-
-Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error) {
-	ERR_FAIL_NULL_V(p_node, Ref<GaussianSplatBakedLight>());
-	ERR_FAIL_NULL_V(p_root, Ref<GaussianSplatBakedLight>());
-
-	source = p_node->get_splats();
-	if (!_prepare(p_node, p_root, false, p_step, p_userdata, r_error) || !_find_normals(p_step, p_userdata) || !_bake_grid(0.0f, 1.0f, p_step, p_userdata)) {
-		return Ref<GaussianSplatBakedLight>();
-	}
-
-	Vector<uint8_t> packed;
-	packed.resize_initialized(RendererGaussianSplatStorage::get_baked_light_size(size));
-	uint32_t *write = reinterpret_cast<uint32_t *>(packed.ptrw());
-	LocalVector<Color> texture;
-	const auto pack = [&](const LocalVector<uint32_t> &p_cells, const Vector3i &p_size, bool p_is_direction, auto p_get_value) {
-		texture.resize_initialized(p_size.x * p_size.y * p_size.z);
-		for (Color &pixel : texture) {
-			pixel = Color(0, 0, 0, 0);
-		}
-		for (uint32_t i = 0; i < p_cells.size(); i++) {
-			const Vector3 value = p_get_value(i);
-			texture[p_cells[i]] = Color(value.x, value.y, value.z, 1.0);
-		}
-		// Pixels at the edge of an object can be anywhere between it and what is behind.
-		_fill_empty_cells(texture, p_size);
-		for (const Color &pixel : texture) {
-			if (p_is_direction) {
-				*write = 0;
-				for (int i = 0; i < 3; i++) {
-					*write |= uint32_t(uint8_t(int8_t(CLAMP(Math::round(pixel[i] * 127.0f), -127.0f, 127.0f)))) << (i * 8);
-				}
-			} else {
-				*write = Color(MAX(pixel.r, 0.0f), MAX(pixel.g, 0.0f), MAX(pixel.b, 0.0f)).to_rgbe9995();
-			}
-			write++;
-		}
-	};
-	pack(active_cells, size, false, [&](uint32_t p_index) { return direct[p_index].light; });
-	for (int i = 0; i < 3; i++) {
-		pack(active_cells, size, true, [&](uint32_t p_index) { return direct[p_index].weights[i] > 0.0 ? direct[p_index].directions[i] / direct[p_index].weights[i] : Vector3(); });
-	}
-	pack(active_indirect_cells, indirect_size, false, [&](uint32_t p_index) { return indirect[p_index].light; });
-	pack(active_indirect_cells, indirect_size, true, [&](uint32_t p_index) { return indirect[p_index].weight > 0.0f ? indirect[p_index].direction / indirect[p_index].weight : Vector3(); });
-
-	Vector<uint8_t> packed_normals;
-	packed_normals.resize(normals.size() * sizeof(uint32_t));
-	if (!normals.is_empty()) {
-		memcpy(packed_normals.ptrw(), normals.ptr(), packed_normals.size());
-	}
-
-	const Transform3D grid_transform(Basis::from_scale(bounds.size), bounds.position);
-	Ref<GaussianSplatBakedLight> baked_light;
-	baked_light.instantiate();
-	baked_light->set_grid(node->get_global_transform().affine_inverse() * grid_transform, size, packed, packed_normals, source->get_splats_hash());
-	return baked_light;
 }
 
 Basis GaussianSplatLightBaker::_get_deviation(const RendererGaussianSplatStorage::PackedSplat &p_splat) {
@@ -1482,7 +1372,7 @@ Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, c
 	ERR_FAIL_COND_V(p_source.is_valid() && p_source->has_baked_light(), Ref<GaussianSplatData>());
 
 	source = p_source;
-	if (!_prepare(p_node, p_root, true, p_step, p_userdata, r_error)) {
+	if (!_prepare(p_node, p_root, p_step, p_userdata, r_error)) {
 		return Ref<GaussianSplatData>();
 	}
 

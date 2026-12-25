@@ -59,12 +59,10 @@ namespace RendererRD {
 // - Each tile goes through the list of its bin until all of its pixels are opaque.
 // - The result is lit by the scene if needed, and blended over it.
 //
-// Baked light and lights in the scene work on the average distance of the splats covering each pixel, and are
-// skipped entirely when none of them matters. The normals of splats are baked too if there is a mesh of the
-// capture, and are estimated from the distance otherwise.
-//
-// Light can also be baked into the colors of the splats, which doesn't cost anything here. Only when another light
-// reaches them, their color without the baked light is blended too.
+// Lights in the scene work on the average distance of the splats covering each pixel, and are skipped entirely when
+// none of them matters. Baked light is part of the colors of the splats, so it doesn't cost anything here. Only when
+// another light reaches them, their color without the baked light is blended too. The normals of splats are baked with
+// it if there is a mesh of the capture, and are estimated from the distance otherwise.
 class GaussianSplats {
 	// Entries of bins have 24 bits for the index of the splat.
 	static constexpr uint32_t MAX_SPLATS = 65535 * 256;
@@ -79,10 +77,6 @@ class GaussianSplats {
 	static constexpr uint32_t MAX_BINS = 512;
 	static constexpr uint32_t MAX_CHUNKS = 65535;
 	static constexpr uint32_t MAX_LIGHTING_SETTINGS = 256;
-	// Each of them uses several textures.
-	static constexpr uint32_t MAX_BAKED_LIGHTS = 8;
-	// Baked light is taken from this many cells in front of the surface, as the ones inside of it are dark.
-	static constexpr float BAKED_LIGHT_NORMAL_OFFSET = 1.25f;
 	// These must match gaussian_splat_bin.glsl, gaussian_splat_scan.glsl and gaussian_splat_sort.glsl.
 	static constexpr uint32_t SCAN_BLOCK_SIZE = 1024;
 	static constexpr uint32_t SCAN_LEVELS = 3;
@@ -127,8 +121,7 @@ class GaussianSplats {
 	enum LightingMode {
 		LIGHTING_MODE_DISABLED,
 		LIGHTING_MODE_ENABLED,
-		LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS,
-		LIGHTING_MODE_ENABLED_WITH_PAINT, // Also has baked normals.
+		LIGHTING_MODE_ENABLED_WITH_PAINT, // See RendererGaussianSplatStorage::PackedPaint.
 		LIGHTING_MODE_MAX,
 	};
 
@@ -155,39 +148,17 @@ class GaussianSplats {
 		float pad;
 	};
 
-	static constexpr uint32_t BAKED_LIGHT_IN_COLOR = UINT32_MAX;
-
 	struct LightingSettings {
 		float scene_light_energy;
 		uint32_t layer_mask;
-		uint32_t baked_light; // Index of the grid plus 1, 0 if there is none, or BAKED_LIGHT_IN_COLOR.
+		uint32_t has_baked_light;
 		float surface_shading;
 		float captured_light[3];
 		uint32_t use_baked_normals;
 	};
 
-	struct BakedLightGrid {
-		float view_to_grid[16]; // To the unit cube.
-		float extents[3];
-		float normal_offset;
-		float indirect_scale[3];
-		float pad;
-	};
-
-	struct LightingUBO {
-		LightingSettings settings[MAX_LIGHTING_SETTINGS];
-		BakedLightGrid grids[MAX_BAKED_LIGHTS];
-	};
-
 	// Size of SplatSurface in the shaders, which only has what is needed.
-	static constexpr uint32_t SURFACE_SIZES[LIGHTING_MODE_MAX] = { 0, 4, 8, 16 };
-
-	// Must match gaussian_splat_project.glsl.
-	enum ExtraType {
-		EXTRA_TYPE_NONE,
-		EXTRA_TYPE_NORMALS,
-		EXTRA_TYPE_PAINT,
-	};
+	static constexpr uint32_t SURFACE_SIZES[LIGHTING_MODE_MAX] = { 0, 4, 16 };
 
 	struct ProjectPushConstant {
 		float model_view[12];
@@ -196,7 +167,7 @@ class GaussianSplats {
 		uint32_t sh_degree;
 		uint32_t sh_stride;
 		uint32_t lighting_index;
-		uint32_t extra_type;
+		uint32_t has_paint;
 		float captured_light[3];
 		float pad2;
 	};
@@ -340,11 +311,11 @@ class GaussianSplats {
 	// Returns how much error is needed to stay within the limits.
 	float _get_max_error(float p_max_error, uint32_t p_max_splats) const;
 
-	static LightingMode _get_lighting_mode(bool p_use_lighting, bool p_use_baked_normals, bool p_use_paint) {
+	static LightingMode _get_lighting_mode(bool p_use_lighting, bool p_use_paint) {
 		if (!p_use_lighting) {
 			return LIGHTING_MODE_DISABLED;
 		}
-		return p_use_paint ? LIGHTING_MODE_ENABLED_WITH_PAINT : (p_use_baked_normals ? LIGHTING_MODE_ENABLED_WITH_BAKED_NORMALS : LIGHTING_MODE_ENABLED);
+		return p_use_paint ? LIGHTING_MODE_ENABLED_WITH_PAINT : LIGHTING_MODE_ENABLED;
 	}
 	static BinPushConstant _get_bin_push_constant(const Ref<ViewBuffers> &p_buffers);
 	// Turns the counters in the offset buffer into offsets.
@@ -354,7 +325,7 @@ class GaussianSplats {
 	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, RID p_dest_normals, RID p_dest_original_color, const Size2i &p_size);
 	// Lights the splats if there is a surface. Without a texture of estimated normals, the
 	// result are those normals.
-	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, RID p_source_baked_normals, RID p_source_original_color, const Vector<RID> &p_baked_light_textures, RID p_dest_framebuffer);
+	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, RID p_source_baked_normals, RID p_source_original_color, RID p_dest_framebuffer);
 
 public:
 	// The resolved framebuffer is optional, and gets the same result as the destination.
