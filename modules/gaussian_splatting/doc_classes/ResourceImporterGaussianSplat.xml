@@ -15,5 +15,8 @@
 		<member name="max_sh_degree" type="int" setter="" getter="" default="3">
 			The maximum degree of the spherical harmonics used for view-dependent colors. Lower values use less memory, but make reflective surfaces look flatter. With [code]0[/code], colors don't depend on the view. Each splat takes 56 bytes at degree 3, 44 bytes at degree 2, 40 bytes at degree 1 and 32 bytes at degree 0.
 		</member>
+		<member name="min_opacity" type="float" setter="" getter="" default="0.02">
+			Splats that are more transparent than this are removed. Captures with millions of splats often have many that are barely visible, but use as much memory as others. If parts of the capture look too thin, lower this value.
+		</member>
 	</members>
 </class>

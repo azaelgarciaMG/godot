@@ -36,6 +36,9 @@
 		<member name="captured_light_energy" type="float" setter="set_captured_light_energy" getter="get_captured_light_energy" default="1.0">
 			Multiplies the original colors of the splats, which include the light that was present during the capture. Lower it to make the scene darker, so that lights in the scene stand out.
 		</member>
+		<member name="lod_bias" type="float" setter="set_lod_bias" getter="get_lod_bias" default="1.0">
+			Changes at which distance splats are replaced by fewer and larger ones. Higher values keep more detail, and lower values are faster. Values around [code]0.5[/code] are usually hard to tell apart from [code]1[/code], below [code]0.25[/code] small objects get blurry, and [code]4[/code] is about the same as no level of detail at all. The levels of detail are generated when importing, and are used according to [member Viewport.mesh_lod_threshold], like those of meshes. See also [member ProjectSettings.rendering/gaussian_splatting/max_visible_splats].
+		</member>
 		<member name="scene_light_energy" type="float" setter="set_scene_light_energy" getter="get_scene_light_energy" default="1.0">
 			Multiplies the light that the splats receive from [Light3D] nodes. If set to [code]0[/code], they don't affect the splats. To exclude only some lights, use [member Light3D.light_cull_mask] and [member VisualInstance3D.layers] instead.
 			[b]Note:[/b] To receive shadows without making a scene brighter that already has the right lighting, place a light that matches the captured one, and split the energy between this property and [member captured_light_energy].

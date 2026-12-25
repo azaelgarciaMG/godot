@@ -35,22 +35,29 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/storage/gaussian_splat_storage.h"
 
-Error GaussianSplatData::set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb) {
+Error GaussianSplatData::set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {
 	ERR_FAIL_COND_V(p_splat_count < 0, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_sh_degree < 0 || p_sh_degree > RendererGaussianSplatStorage::MAX_SH_DEGREE, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(uint64_t(p_splats.size()) != uint64_t(p_splat_count) * sizeof(RendererGaussianSplatStorage::PackedSplat), ERR_INVALID_DATA);
-	ERR_FAIL_COND_V(uint64_t(p_sh.size()) != uint64_t(p_splat_count) * RendererGaussianSplatStorage::get_sh_stride(p_sh_degree), ERR_INVALID_DATA);
+	const uint64_t packed_count = p_splats.size() / sizeof(RendererGaussianSplatStorage::PackedSplat);
+	ERR_FAIL_COND_V(p_splats.size() % sizeof(RendererGaussianSplatStorage::PackedSplat) != 0, ERR_INVALID_DATA);
+	ERR_FAIL_COND_V(p_chunks.is_empty() ? packed_count != uint64_t(p_splat_count) : packed_count < uint64_t(p_splat_count), ERR_INVALID_DATA);
+	ERR_FAIL_COND_V(uint64_t(p_sh.size()) != packed_count * RendererGaussianSplatStorage::get_sh_stride(p_sh_degree), ERR_INVALID_DATA);
 
 	splat_count = p_splat_count;
 	sh_degree = p_sh_degree;
 	splats = p_splats;
 	sh = p_sh;
 	aabb = p_aabb;
+	chunks = p_chunks;
 	splats_hash = 0;
 
-	RS::get_singleton()->gaussian_splat_set_data(gaussian_splat, splat_count, sh_degree, splats, sh, aabb);
+	RS::get_singleton()->gaussian_splat_set_data(gaussian_splat, packed_count, sh_degree, splats, sh, aabb, chunks);
 	emit_changed();
 	return OK;
+}
+
+int GaussianSplatData::get_packed_splat_count() const {
+	return splats.size() / sizeof(RendererGaussianSplatStorage::PackedSplat);
 }
 
 uint32_t GaussianSplatData::get_splats_hash() const {
@@ -67,7 +74,7 @@ void GaussianSplatData::_set_data(const Dictionary &p_data) {
 	}
 
 	ERR_FAIL_COND(!p_data.has("splat_count") || !p_data.has("sh_degree") || !p_data.has("splats") || !p_data.has("sh") || !p_data.has("aabb"));
-	set_packed_data(p_data["splat_count"], p_data["sh_degree"], p_data["splats"], p_data["sh"], p_data["aabb"]);
+	set_packed_data(p_data["splat_count"], p_data["sh_degree"], p_data["splats"], p_data["sh"], p_data["aabb"], p_data.get("chunks", Vector<uint8_t>()));
 }
 
 Dictionary GaussianSplatData::_get_data() const {
@@ -78,6 +85,9 @@ Dictionary GaussianSplatData::_get_data() const {
 		data["splats"] = splats;
 		data["sh"] = sh;
 		data["aabb"] = aabb;
+		if (!chunks.is_empty()) {
+			data["chunks"] = chunks;
+		}
 	}
 	return data;
 }

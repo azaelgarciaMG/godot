@@ -3027,6 +3027,10 @@
 		<member name="rendering/environment/volumetric_fog/volume_size" type="int" setter="" getter="" default="64">
 			Base size used to determine size of froxel buffer in the camera X-axis and Y-axis. The final size is scaled by the aspect ratio of the screen, so actual values may differ from what is set. Set a larger size for more detailed fog, set a smaller size for better performance.
 		</member>
+		<member name="rendering/gaussian_splatting/max_visible_splats" type="int" setter="" getter="" default="0">
+			The number of Gaussian splats that are drawn at most in each viewport. If more of them are in view, all [GaussianSplat3D] nodes use a lower level of detail until they fit. This limits the time that splats take to render, and the memory needed for it. If set to [code]0[/code], the level of detail only depends on the distance, see [member GaussianSplat3D.lod_bias].
+			[b]Note:[/b] Splats that were imported with an older version of the engine have no levels of detail. Import them again to generate them.
+		</member>
 		<member name="rendering/gl_compatibility/driver" type="String" setter="" getter="" default="&quot;opengl3&quot;">
 			Sets the driver to be used by the renderer when using the Compatibility renderer. Editing this property has no effect in the default configuration, as first-party platforms each have platform-specific overrides. Use those overrides to configure the driver for each platform.
 			This can be overridden using the [code]--rendering-driver &lt;driver&gt;[/code] command line argument.

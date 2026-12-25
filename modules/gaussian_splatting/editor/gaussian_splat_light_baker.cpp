@@ -948,7 +948,7 @@ bool GaussianSplatLightBaker::_find_normals(StepFunction p_step, void *p_userdat
 		surfaces.set_normals(smooth_normals);
 	}
 
-	normals.resize_initialized(node->get_splats()->get_splat_count());
+	normals.resize_initialized(node->get_splats()->get_packed_splat_count());
 	if (!_run(&GaussianSplatLightBaker::_find_normals_block, normals.size(), 0.0f, 0.0f, description, p_step, p_userdata)) {
 		return false;
 	}

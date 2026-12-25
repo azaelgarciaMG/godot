@@ -2838,7 +2838,7 @@ void RenderingServer::_bind_methods() {
 	/* GAUSSIAN SPLATS */
 
 	ClassDB::bind_method(D_METHOD("gaussian_splat_create"), &RenderingServer::gaussian_splat_create);
-	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb"), &RenderingServer::gaussian_splat_set_data);
+	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb", "chunks"), &RenderingServer::gaussian_splat_set_data, DEFVAL(PackedByteArray()));
 
 	/* VISIBILITY NOTIFIER */
 
@@ -3826,6 +3826,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/global_illumination/sdfgi/frames_to_update_lights", PROPERTY_HINT_ENUM, "1 (Slower),2,4,8,16 (Faster)"), 2);
 
 	GLOBAL_DEF_RST("rendering/environment/fog/use_legacy_blending", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gaussian_splatting/max_visible_splats", PROPERTY_HINT_RANGE, "0,16000000,1000"), 0);
+
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/volume_size", PROPERTY_HINT_RANGE, "16,512,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/volume_depth", PROPERTY_HINT_RANGE, "16,512,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/use_filter", PROPERTY_HINT_ENUM, "No (Faster),Yes (Higher Quality)"), 1);

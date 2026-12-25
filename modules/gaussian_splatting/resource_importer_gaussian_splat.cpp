@@ -58,12 +58,13 @@ String ResourceImporterGaussianSplat::get_resource_type() const {
 }
 
 int ResourceImporterGaussianSplat::get_format_version() const {
-	return 1; // Increase when changing the layout described in `RendererGaussianSplatStorage`.
+	return 2; // Increase when changing the layout described in `RendererGaussianSplatStorage`.
 }
 
 void ResourceImporterGaussianSplat::get_import_options(const String &p_path, List<ImportOption> *r_options, int p_preset) const {
 	r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "flip_y_z"), true));
 	r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "max_sh_degree", PROPERTY_HINT_RANGE, "0,3,1"), 3));
+	r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "min_opacity", PROPERTY_HINT_RANGE, "0,0.5,0.001"), 0.02));
 }
 
 bool ResourceImporterGaussianSplat::get_option_visibility(const String &p_path, const String &p_option, const HashMap<StringName, Variant> &p_options) const {
@@ -78,6 +79,7 @@ Error ResourceImporterGaussianSplat::import(ResourceUID::ID p_source_id, const S
 	GaussianSplatPLY::Options options;
 	options.flip_y_z = p_options["flip_y_z"];
 	options.max_sh_degree = p_options["max_sh_degree"];
+	options.min_opacity = p_options["min_opacity"];
 
 	Ref<GaussianSplatData> data;
 	data.instantiate();

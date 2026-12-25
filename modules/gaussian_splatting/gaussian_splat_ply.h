@@ -43,6 +43,8 @@ public:
 		bool flip_y_z = true;
 		// Drops the finer view-dependent color detail, to save memory.
 		int max_sh_degree = 3;
+		// Drops splats that are more transparent than this.
+		float min_opacity = 0.0f;
 	};
 
 	static Error load(const Ref<FileAccess> &p_file, const Options &p_options, const Ref<GaussianSplatData> &r_data);

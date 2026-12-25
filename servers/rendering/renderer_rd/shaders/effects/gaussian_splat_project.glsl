@@ -37,9 +37,20 @@ layout(set = 0, binding = 2, std140) uniform View {
 view;
 
 layout(set = 0, binding = 3, std430) restrict writeonly buffer SortBuffer {
-	uvec2 data[]; // Distance to the camera as float bits, and projected splat index.
+	uvec2 data[]; // Key, and projected splat index.
 }
 sort_buffer;
+
+struct VisibleChunk {
+	uint first_splat;
+	uint splat_count;
+	float weight; // Below 1 while fading to another level of detail, which is drawn at the same time.
+};
+
+layout(set = 0, binding = 5, std430) restrict readonly buffer VisibleChunks {
+	VisibleChunk data[]; // Each has its own workgroup.
+}
+visible_chunks;
 
 #ifdef USE_LIGHTING
 layout(set = 0, binding = 4, std430) restrict writeonly buffer SplatSurfaces {
@@ -69,7 +80,7 @@ baked_normals;
 layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
 	vec3 camera_position; // In the space of the splat cloud.
-	uint splat_count;
+	uint first_chunk;
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
@@ -170,14 +181,19 @@ mat3 quaternion_to_matrix(vec4 q) {
 }
 
 void main() {
-	uint index = gl_GlobalInvocationID.x;
-	if (index >= params.splat_count) {
+	VisibleChunk chunk = visible_chunks.data[params.first_chunk + gl_WorkGroupID.x];
+	if (gl_LocalInvocationIndex >= chunk.splat_count) {
 		return;
 	}
+	uint index = chunk.first_splat + gl_LocalInvocationIndex;
 
 	Splat splat = splats.data[index];
 	vec2 scale_z_opacity = unpackUnorm2x16(splat.scale_z_opacity);
 	float opacity = scale_z_opacity.y;
+	if (chunk.weight < 1.0) {
+		// The same as part of that many layers.
+		opacity = 1.0 - pow(1.0 - min(opacity, 0.9999), chunk.weight);
+	}
 	if (opacity <= MIN_ALPHA) {
 		return;
 	}
@@ -284,6 +300,8 @@ void main() {
 #endif
 	splat_surfaces.data[output_index] = surface;
 #endif
-	// Distances are positive, so their bits sort like the values.
-	sort_buffer.data[output_index] = uvec2(floatBitsToUint(view_distance), output_index);
+	// Distances are positive, so their bits sort like the values. Starting at the near plane, 24 bits are enough
+	// for a relative precision of 1/524288 at any distance.
+	uint key = floatBitsToUint(max(view_distance, view.data.near_distance)) - floatBitsToUint(view.data.near_distance);
+	sort_buffer.data[output_index] = uvec2(key >> 4, output_index);
 }

@@ -708,7 +708,7 @@ public:
 
 	FUNCRIDSPLIT(gaussian_splat)
 
-	FUNC6(gaussian_splat_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const AABB &)
+	FUNC7(gaussian_splat_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const AABB &, const Vector<uint8_t> &)
 
 	/* VISIBILITY_NOTIFIER */
 

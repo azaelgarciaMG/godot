@@ -30,6 +30,8 @@
 
 #include "gaussian_splat_ply.h"
 
+#include "gaussian_splat_lod.h"
+
 #include "core/io/file_access.h"
 #include "core/math/quaternion.h"
 #include "core/templates/hash_map.h"
@@ -214,8 +216,8 @@ Error GaussianSplatPLY::load(const Ref<FileAccess> &p_file, const Options &p_opt
 	chunk.resize(CHUNK_SIZE * vertex_stride);
 
 	const Quaternion flip = Quaternion(1, 0, 0, 0);
-	AABB aabb;
 	int splat_count = 0;
+	int pruned_count = 0;
 
 	for (int64_t first = 0; first < vertex_count; first += CHUNK_SIZE) {
 		const int64_t chunk_count = MIN(CHUNK_SIZE, vertex_count - first);
@@ -237,6 +239,10 @@ Error GaussianSplatPLY::load(const Ref<FileAccess> &p_file, const Options &p_opt
 			const Vector3 scale(Math::exp(values[4]), Math::exp(values[5]), Math::exp(values[6]));
 			const float opacity = 1.0f / (1.0f + Math::exp(-values[3]));
 			Quaternion rotation(values[8], values[9], values[10], values[7]);
+			if (valid && opacity < p_options.min_opacity) {
+				pruned_count++;
+				continue;
+			}
 			if (!valid || !scale.is_finite() || rotation.length_squared() < CMP_EPSILON2) {
 				continue; // Broken splats would spread to the bounds and the sorting.
 			}
@@ -281,25 +287,21 @@ Error GaussianSplatPLY::load(const Ref<FileAccess> &p_file, const Options &p_opt
 				}
 				memcpy(sh_target + word_start / 2, &word, sizeof(uint32_t));
 			}
-
-			// Splats are cut off at 3 standard deviations.
-			const real_t radius = 3.0 * scale[scale.max_axis_index()];
-			const AABB splat_aabb = AABB(position, Vector3()).grow(radius);
-			if (splat_count == 0) {
-				aabb = splat_aabb;
-			} else {
-				aabb.merge_with(splat_aabb);
-			}
 			splat_count++;
 		}
 	}
 
 	ERR_FAIL_COND_V_MSG(splat_count == 0, ERR_FILE_CORRUPT, "The PLY file has no valid splats.");
 	if (splat_count < vertex_count) {
-		WARN_PRINT(vformat("Skipped %d invalid Gaussian splats.", vertex_count - splat_count));
+		if (splat_count + pruned_count < vertex_count) {
+			WARN_PRINT(vformat("Skipped %d invalid Gaussian splats.", vertex_count - splat_count - pruned_count));
+		}
 		splats.resize(uint64_t(splat_count) * sizeof(PackedSplat));
 		sh.resize(uint64_t(splat_count) * sh_stride);
 	}
 
-	return r_data->set_packed_data(splat_count, sh_degree, splats, sh, aabb);
+	GaussianSplatLOD lod;
+	const Error err = lod.build(splats, sh, sh_degree);
+	ERR_FAIL_COND_V(err != OK, err);
+	return r_data->set_packed_data(splat_count, sh_degree, lod.get_splats(), lod.get_sh(), lod.get_aabb(), lod.get_chunks());
 }

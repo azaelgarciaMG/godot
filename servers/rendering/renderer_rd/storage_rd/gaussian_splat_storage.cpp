@@ -63,9 +63,10 @@ void GaussianSplatStorage::_clear_data(GaussianSplat *p_gaussian_splat) {
 	p_gaussian_splat->count = 0;
 	p_gaussian_splat->sh_degree = 0;
 	p_gaussian_splat->aabb = AABB();
+	p_gaussian_splat->chunks.clear();
 }
 
-void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb) {
+void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {
 	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
 	ERR_FAIL_NULL(gaussian_splat);
 	ERR_FAIL_COND(p_count < 0);
@@ -76,6 +77,32 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 	ERR_FAIL_COND_MSG(uint64_t(p_splats.size()) != splats_size, vformat("Expected %d bytes of splat data, got %d.", splats_size, p_splats.size()));
 	ERR_FAIL_COND_MSG(uint64_t(p_sh.size()) != sh_size, vformat("Expected %d bytes of spherical harmonics data, got %d.", sh_size, p_sh.size()));
 	ERR_FAIL_COND_MSG(splats_size > UINT32_MAX || sh_size > UINT32_MAX, "Too many Gaussian splats for a single resource.");
+	ERR_FAIL_COND(p_chunks.size() % sizeof(Chunk) != 0);
+	LocalVector<Chunk> chunks;
+	if (p_chunks.is_empty()) {
+		// Without an order that keeps them small, this is mostly useful for the limited number of splats.
+		const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(p_splats.ptr());
+		for (uint32_t first = 0; first < uint32_t(p_count); first += CHUNK_SPLATS) {
+			Chunk chunk = {};
+			chunk.first_splat = first;
+			chunk.splat_count = MIN(CHUNK_SPLATS, p_count - first);
+			chunk.parent = NO_PARENT;
+			AABB aabb = get_splat_aabb(splats[first]);
+			for (uint32_t i = 1; i < chunk.splat_count; i++) {
+				aabb.merge_with(get_splat_aabb(splats[first + i]));
+			}
+			chunk.set_aabb(aabb);
+			chunks.push_back(chunk);
+		}
+	} else {
+		chunks.resize(p_chunks.size() / sizeof(Chunk));
+		memcpy(chunks.ptr(), p_chunks.ptr(), p_chunks.size());
+		for (uint32_t i = 0; i < chunks.size(); i++) {
+			const Chunk &chunk = chunks[i];
+			ERR_FAIL_COND(chunk.splat_count > CHUNK_SPLATS || chunk.first_splat > uint32_t(p_count) || chunk.splat_count > p_count - chunk.first_splat);
+			ERR_FAIL_COND(chunk.parent != NO_PARENT && (chunk.parent <= i || chunk.parent >= chunks.size()));
+		}
+	}
 
 	_clear_data(gaussian_splat);
 
@@ -90,6 +117,7 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 		gaussian_splat->count = p_count;
 		gaussian_splat->sh_degree = p_sh_degree;
 		gaussian_splat->aabb = p_aabb;
+		gaussian_splat->chunks = std::move(chunks);
 	}
 
 	gaussian_splat->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
@@ -138,6 +166,12 @@ void GaussianSplatStorage::gaussian_splat_instance_set_lighting(RID p_instance, 
 	instance->captured_light = p_captured_light;
 	instance->scene_light_energy = p_scene_light_energy;
 	instance->surface_shading = p_surface_shading;
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->lod_bias = p_lod_bias;
 }
 
 void GaussianSplatStorage::_clear_baked_light(Instance *p_instance) {

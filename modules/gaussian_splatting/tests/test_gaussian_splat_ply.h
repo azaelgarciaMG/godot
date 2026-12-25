@@ -128,7 +128,9 @@ TEST_CASE("[SceneTree][GaussianSplatting] Load PLY without changing the orientat
 	CHECK(data->get_splat_count() == 2);
 	CHECK(data->get_sh_degree() == 3);
 
-	const PackedSplat splat = get_splat(data, 0);
+	// They are sorted by their position.
+	CHECK(get_splat(data, 0).position[0] == -10);
+	const PackedSplat splat = get_splat(data, 1);
 	CHECK(Vector3(splat.position[0], splat.position[1], splat.position[2]).is_equal_approx(Vector3(1, 2, 3)));
 	CHECK(splat.opacity / 65535.0 == doctest::Approx(0.5).epsilon(0.0001));
 	CHECK(get_scale(splat).distance_to(Vector3(1, 2, 4)) < 0.005);
@@ -146,7 +148,10 @@ TEST_CASE("[SceneTree][GaussianSplatting] Load PLY without changing the orientat
 	CHECK(Math::abs(get_sh(data, 8, 0) - 7) < tolerance);
 	CHECK(get_sh(data, 15, 2) == doctest::Approx(44));
 
-	CHECK(data->get_aabb().is_equal_approx(AABB(Vector3(-22, -12, -12), Vector3(35, 26, 27))));
+	// Splats reach 3 times their scale. The quarter turn swaps the first two axes.
+	const AABB aabb = data->get_aabb();
+	CHECK(aabb.position.distance_to(Vector3(-16, -3, -12)) < 0.05);
+	CHECK(aabb.size.distance_to(Vector3(23, 8, 27)) < 0.05);
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Flip PLY orientation") {
@@ -166,6 +171,20 @@ TEST_CASE("[SceneTree][GaussianSplatting] Flip PLY orientation") {
 	CHECK(Math::abs(get_sh(data, 1, 1) + 15) < tolerance);
 	CHECK(Math::abs(get_sh(data, 2, 1) + 16) < tolerance);
 	CHECK(Math::abs(get_sh(data, 3, 1) - 17) < tolerance);
+}
+
+TEST_CASE("[SceneTree][GaussianSplatting] Drop transparent splats when loading a PLY") {
+	Ref<GaussianSplatData> data;
+	data.instantiate();
+	GaussianSplatPLY::Options options;
+	options.min_opacity = 0.4f;
+	REQUIRE(GaussianSplatPLY::load(create_ply("splats_opaque.ply", { Vector3() }, 0), options, data) == OK);
+	CHECK(data->get_splat_count() == 1);
+
+	options.min_opacity = 0.6f;
+	ERR_PRINT_OFF;
+	CHECK(GaussianSplatPLY::load(create_ply("splats_transparent.ply", { Vector3() }, 0), options, data) == ERR_FILE_CORRUPT);
+	ERR_PRINT_ON;
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Limit spherical harmonics degree") {

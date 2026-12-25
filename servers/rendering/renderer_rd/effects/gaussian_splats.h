@@ -35,8 +35,10 @@
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_project.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_raster.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_scan.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/gaussian_splat_sort.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
+#include "servers/rendering/storage/gaussian_splat_storage.h"
 
 #define RB_SCOPE_GAUSSIAN_SPLATS SNAME("gaussian_splats")
 #define RB_TEX_GAUSSIAN_SPLAT_SURFACE SNAME("surface")
@@ -49,7 +51,8 @@ namespace RendererRD {
 //
 // Splats are drawn in compute rather than as blended quads. Captures commonly have hundreds of them on
 // top of each other, and going from front to back allows to skip everything behind an opaque surface:
-// - The splats of all clouds are projected, keeping only visible ones.
+// - Chunks of splats outside of the screen are skipped, and those far away are replaced by coarser ones.
+// - The splats in the remaining chunks of all clouds are projected, keeping only visible ones.
 // - Visible splats are sorted by their distance to the camera.
 // - They are listed in each of the screen bins they overlap, in order.
 // - Each tile goes through the list of its bin until all of its pixels are opaque.
@@ -59,13 +62,16 @@ namespace RendererRD {
 // skipped entirely when none of them matters. The normals of splats are baked too if there is a mesh of the
 // capture, and are estimated from the distance otherwise.
 class GaussianSplats {
-	// Projection dispatches one thread per splat in groups of 256, up to the guaranteed limit of
-	// 65535 groups.
+	// Entries of bins have 24 bits for the index of the splat.
 	static constexpr uint32_t MAX_SPLATS = 65535 * 256;
+
+	static_assert(RendererGaussianSplatStorage::CHUNK_SPLATS == 256, "Must match the group size of gaussian_splat_project.glsl.");
+	// The guaranteed limit of a dispatch.
+	static constexpr uint32_t MAX_VISIBLE_CHUNKS = 65535;
 
 	// These must match gaussian_splat_inc.glsl.
 	static constexpr uint32_t TILE_SIZE = 16;
-	static constexpr uint32_t CHUNK_SIZE = 128;
+	static constexpr uint32_t CHUNK_SIZE = 256;
 	static constexpr uint32_t MAX_BINS = 512;
 	static constexpr uint32_t MAX_CHUNKS = 65535;
 	static constexpr uint32_t MAX_LIGHTING_SETTINGS = 256;
@@ -73,11 +79,12 @@ class GaussianSplats {
 	static constexpr uint32_t MAX_BAKED_LIGHTS = 8;
 	// Baked light is taken from this many cells in front of the surface, as the ones inside of it are dark.
 	static constexpr float BAKED_LIGHT_NORMAL_OFFSET = 1.25f;
-	// These must match gaussian_splat_bin.glsl and gaussian_splat_sort.glsl.
+	// These must match gaussian_splat_bin.glsl, gaussian_splat_scan.glsl and gaussian_splat_sort.glsl.
 	static constexpr uint32_t SCAN_BLOCK_SIZE = 1024;
 	static constexpr uint32_t SCAN_LEVELS = 3;
-	static constexpr uint32_t SORT_BLOCK_SIZE = 1024;
-	static constexpr uint32_t MAX_SORT_MERGES = 16;
+	static constexpr uint32_t SORT_BLOCK_SIZE = 512;
+	static constexpr uint32_t SORT_DIGIT_BITS = 8;
+	static constexpr uint32_t SORT_PASSES = 3; // Must match the size of the key in gaussian_splat_project.glsl.
 
 	static constexpr uint32_t PROJECTED_SPLAT_SIZE = 32;
 	static constexpr uint32_t MIN_ENTRY_CAPACITY = 1 << 20;
@@ -88,23 +95,26 @@ class GaussianSplats {
 		INDIRECT_DISPATCH_CHUNKS,
 		INDIRECT_DISPATCH_SCAN,
 		INDIRECT_DISPATCH_SORT_BLOCKS = INDIRECT_DISPATCH_SCAN + SCAN_LEVELS,
-		INDIRECT_DISPATCH_SORT_MERGES,
-		INDIRECT_DISPATCH_MAX = INDIRECT_DISPATCH_SORT_MERGES + MAX_SORT_MERGES,
+		INDIRECT_DISPATCH_SORT_SCAN,
+		INDIRECT_DISPATCH_MAX = INDIRECT_DISPATCH_SORT_SCAN + SCAN_LEVELS,
 	};
 	static constexpr uint32_t INDIRECT_DISPATCH_STRIDE = sizeof(uint32_t) * 3;
 
 	enum SortMode {
-		SORT_MODE_BLOCK,
-		SORT_MODE_STEP,
-		SORT_MODE_MERGE,
+		SORT_MODE_COUNT,
+		SORT_MODE_SCATTER,
 		SORT_MODE_MAX,
+	};
+
+	enum ScanMode {
+		SCAN_MODE_REDUCE,
+		SCAN_MODE_SCAN,
+		SCAN_MODE_MAX,
 	};
 
 	enum BinMode {
 		BIN_MODE_SETUP,
 		BIN_MODE_COUNT,
-		BIN_MODE_REDUCE,
-		BIN_MODE_SCAN,
 		BIN_MODE_SCATTER,
 		BIN_MODE_MAX,
 	};
@@ -128,6 +138,8 @@ class GaussianSplats {
 		uint32_t chunk_count;
 		uint32_t offset_count;
 		uint32_t entry_count;
+		uint32_t sort_offset_count;
+		uint32_t pad[3];
 	};
 
 	struct ViewUBO {
@@ -168,7 +180,7 @@ class GaussianSplats {
 	struct ProjectPushConstant {
 		float model_view[12];
 		float camera_position[3];
-		uint32_t splat_count;
+		uint32_t first_chunk;
 		uint32_t sh_degree;
 		uint32_t sh_stride;
 		uint32_t lighting_index;
@@ -177,18 +189,36 @@ class GaussianSplats {
 		float pad2;
 	};
 
+	struct VisibleChunk {
+		uint32_t first_splat;
+		uint32_t splat_count;
+		float weight;
+	};
+
+	// A chunk on the screen. Its error is relative to the size of the viewport.
+	struct ChunkCandidate {
+		uint32_t index;
+		uint32_t splat_count;
+		float error;
+		float parent_error;
+	};
+
 	struct SortPushConstant {
-		uint32_t stride;
-		uint32_t mirror;
-		uint32_t pad[2];
+		uint32_t shift;
+		uint32_t pad[3];
+	};
+
+	struct ScanPushConstant {
+		uint32_t level_offsets[SCAN_LEVELS];
+		uint32_t level;
+		uint32_t sorting;
+		uint32_t pad[3];
 	};
 
 	struct BinPushConstant {
 		uint32_t bin_grid[2];
 		uint32_t bin_size;
 		uint32_t entry_capacity;
-		uint32_t level_offsets[SCAN_LEVELS];
-		uint32_t level;
 	};
 
 	struct RasterPushConstant {
@@ -215,6 +245,7 @@ class GaussianSplats {
 		GDCLASS(ViewBuffers, RenderBufferCustomDataRD);
 
 		uint32_t splat_capacity = 0;
+		uint32_t chunk_capacity = 0;
 		uint32_t surface_capacity = 0;
 		uint32_t offset_capacity = 0;
 		bool reading_entry_count = false;
@@ -225,8 +256,9 @@ class GaussianSplats {
 		RID view_uniform_buffer;
 		RID state_buffer;
 		RID dispatch_buffer;
+		RID chunk_buffer; // Visible ones.
 		RID projected_buffer;
-		RID sort_buffer;
+		RID sort_buffers[2]; // Sorting goes back and forth between them. The result is in the last one.
 		RID offset_buffer;
 		RID entry_buffer;
 		// Only used for lighting by the scene.
@@ -239,7 +271,7 @@ class GaussianSplats {
 		uint32_t entry_capacity = 0;
 		uint32_t last_entry_count = 0;
 
-		void update(uint32_t p_splat_count, const Size2i &p_size, bool p_use_lighting);
+		void update(uint32_t p_splat_count, uint32_t p_chunk_count, const Size2i &p_size, bool p_use_lighting);
 		// Requests the number of entries of this frame, to grow the buffer before it runs out of space.
 		void read_entry_count();
 
@@ -262,6 +294,12 @@ class GaussianSplats {
 	} sort;
 
 	struct {
+		GaussianSplatScanShaderRD shader;
+		RID shader_version;
+		RID pipelines[SCAN_MODE_MAX];
+	} scan;
+
+	struct {
 		GaussianSplatBinShaderRD shader;
 		RID shader_version;
 		RID pipelines[BIN_MODE_MAX];
@@ -279,8 +317,21 @@ class GaussianSplats {
 		PipelineCacheRD pipelines[COMPOSITE_MODE_MAX];
 	} composite;
 
-	static BinPushConstant _get_bin_push_constant(const Ref<ViewBuffers> &p_buffers, uint32_t p_level);
-	void _sort(const Ref<ViewBuffers> &p_buffers, uint32_t p_max_count);
+	// Kept between frames to avoid allocations.
+	LocalVector<ChunkCandidate> chunk_candidates;
+	LocalVector<VisibleChunk> visible_chunks;
+	LocalVector<float> chunk_errors;
+	LocalVector<uint8_t> chunk_planes; // Bits of the sides of the frustum that cross each chunk.
+
+	// Adds the chunks on the screen at all levels of detail.
+	void _find_chunks(const LocalVector<RendererGaussianSplatStorage::Chunk> &p_chunks, const Transform3D &p_model_view, const RenderSceneDataRD *p_scene_data, float p_lod_bias);
+	// Returns how much error is needed to stay within the limits.
+	float _get_max_error(float p_max_error, uint32_t p_max_splats) const;
+
+	static BinPushConstant _get_bin_push_constant(const Ref<ViewBuffers> &p_buffers);
+	// Turns the counters in the offset buffer into offsets.
+	void _scan(RD::ComputeListID p_compute_list, const Ref<ViewBuffers> &p_buffers, bool p_sorting);
+	void _sort(const Ref<ViewBuffers> &p_buffers);
 	void _bin(const Ref<ViewBuffers> &p_buffers);
 	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, RID p_dest_normals, const Size2i &p_size);
 	// Lights the splats if there is a surface. Without a texture of estimated normals, the

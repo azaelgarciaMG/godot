@@ -106,6 +106,16 @@ float GaussianSplat3D::get_surface_shading() const {
 	return surface_shading;
 }
 
+void GaussianSplat3D::set_lod_bias(float p_bias) {
+	ERR_FAIL_COND_MSG(p_bias <= 0.0f, "The LOD bias must be greater than 0.");
+	lod_bias = p_bias;
+	RS::get_singleton()->instance_geometry_set_lod_bias(get_instance(), lod_bias);
+}
+
+float GaussianSplat3D::get_lod_bias() const {
+	return lod_bias;
+}
+
 void GaussianSplat3D::_update_baked_light() {
 	const bool use = baked_light.is_valid() && baked_light->is_made_for(splats);
 	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), use ? baked_light->get_grid_transform() : Transform3D(), use ? baked_light->get_grid_size() : Vector3i(), use ? baked_light->get_grid_data() : Vector<uint8_t>(), use ? baked_light->get_normals() : Vector<uint8_t>());
@@ -195,6 +205,8 @@ void GaussianSplat3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_surface_shading", "amount"), &GaussianSplat3D::set_surface_shading);
 	ClassDB::bind_method(D_METHOD("get_surface_shading"), &GaussianSplat3D::get_surface_shading);
+	ClassDB::bind_method(D_METHOD("set_lod_bias", "bias"), &GaussianSplat3D::set_lod_bias);
+	ClassDB::bind_method(D_METHOD("get_lod_bias"), &GaussianSplat3D::get_lod_bias);
 
 	ClassDB::bind_method(D_METHOD("set_baked_light", "baked_light"), &GaussianSplat3D::set_baked_light);
 	ClassDB::bind_method(D_METHOD("get_baked_light"), &GaussianSplat3D::get_baked_light);
@@ -215,6 +227,7 @@ void GaussianSplat3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "captured_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_captured_light_energy", "get_captured_light_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scene_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_scene_light_energy", "get_scene_light_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_surface_shading", "get_surface_shading");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_bias", PROPERTY_HINT_RANGE, "0.02,4,0.01,or_greater,exp"), "set_lod_bias", "get_lod_bias");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_light", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatBakedLight::get_class_static()), "set_baked_light", "get_baked_light");
 
 	ADD_GROUP("Bake", "bake_");

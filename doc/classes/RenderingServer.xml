@@ -1658,6 +1658,7 @@
 			<param index="3" name="splats" type="PackedByteArray" />
 			<param index="4" name="sh" type="PackedByteArray" />
 			<param index="5" name="aabb" type="AABB" />
+			<param index="6" name="chunks" type="PackedByteArray" default="PackedByteArray()" />
 			<description>
 				Replaces the contents of a Gaussian splat cloud with [param count] splats.
 				[param splats] contains 32 bytes per splat, in this order:
@@ -1669,6 +1670,12 @@
 				- Largest magnitude of the other spherical harmonics coefficients, as a 16-bit float.
 				[param sh] contains the other spherical harmonics coefficients, with interleaved RGB components. There are [code]((sh_degree + 1) * (sh_degree + 1) - 1) * 3[/code] values of 4 bits per splat, starting at the lowest bits and padded to a multiple of 4 bytes. Values from [code]0[/code] to [code]14[/code] map to the range between the negative and positive largest magnitude. [param sh_degree] must be between [code]0[/code] and [code]3[/code].
 				[param aabb] is used for culling, and has to enclose all splats.
+				[param chunks] is optional. It divides the splats into groups of up to 256 consecutive ones that are culled together, and can contain several levels of detail. Each chunk has 40 bytes, in this order:
+				- Position and size of its bounds, as 6 32-bit floats. They have to enclose 3 standard deviations of its splats, and the bounds of all chunks that it replaces.
+				- Index of its first splat and number of splats, as 32-bit integers.
+				- How far its splats are from the original ones on average, as a 32-bit float. It's [code]0[/code] for the original splats, and can't be lower than for the chunks that it replaces.
+				- Index of the chunk that replaces it from farther away, as a 32-bit integer. It has to be higher than its own index, or [code]0xFFFFFFFF[/code] if there is none.
+				If [param chunks] is empty, splats are divided in the order they have, without levels of detail.
 			</description>
 		</method>
 		<method name="get_current_rendering_driver_name" qualifiers="const">
@@ -1961,7 +1968,7 @@
 			<param index="0" name="instance" type="RID" />
 			<param index="1" name="lod_bias" type="float" />
 			<description>
-				Sets the level of detail bias to use when rendering the specified 3D geometry instance. Higher values result in higher detail from further away. Equivalent to [member GeometryInstance3D.lod_bias].
+				Sets the level of detail bias to use when rendering the specified 3D geometry instance. Higher values result in higher detail from further away. Equivalent to [member GeometryInstance3D.lod_bias] and [member GaussianSplat3D.lod_bias].
 			</description>
 		</method>
 		<method name="instance_geometry_set_material_overlay">

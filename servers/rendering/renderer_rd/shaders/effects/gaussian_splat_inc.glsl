@@ -7,8 +7,11 @@
 // Side of the raster tiles, in pixels. Bins are made of whole tiles.
 #define TILE_SIZE 16
 // Splats are binned in chunks of consecutive splats in depth order.
-#define CHUNK_SIZE 128
+#define CHUNK_SIZE 256
 #define MAX_BINS 512
+// Bin entries have the index of the splat in the lower bits, and which part of the bin it covers in the rest: the
+// first and last column and row, in quarters of the bin.
+#define ENTRY_INDEX_BITS 24
 #define MAX_CHUNKS 65535
 
 // Must match GaussianSplats::State.
@@ -17,6 +20,7 @@ struct SplatState {
 	uint chunk_count;
 	uint offset_count; // Number of chunks times number of bins, and one more for the total.
 	uint entry_count; // Splats over all bins. Can be larger than what fits in the entry buffer.
+	uint sort_offset_count; // Number of blocks to sort times number of digits.
 };
 
 // Must match GaussianSplats::ViewUBO.

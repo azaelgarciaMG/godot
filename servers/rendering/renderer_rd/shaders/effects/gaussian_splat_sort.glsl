@@ -4,108 +4,116 @@
 
 #VERSION_DEFINES
 
-// Bitonic sort of the visible splats, from nearest to farthest. The number of splats is only known by
-// the GPU, so this is dispatched indirectly with arguments from gaussian_splat_bin.glsl.
+// Radix sort of the visible splats, from nearest to farthest. The number of splats is only known by the GPU, so
+// this is dispatched indirectly with arguments from gaussian_splat_bin.glsl. Each pass sorts by the next digit of
+// the key, and keeps the order of splats with the same one.
 //
-// MODE_BLOCK: Fully sorts blocks of BLOCK_SIZE.
-// MODE_STEP: Does one step of merging sequences that are too large for a block.
-// MODE_MERGE: Does all remaining steps, once they fit in a block.
+// MODE_COUNT: Counts how often each digit appears in each block of splats.
+// MODE_SCATTER: Moves splats to their new place, after gaussian_splat_scan.glsl turned the counts into offsets.
 
 #include "gaussian_splat_inc.glsl"
 
-#define BLOCK_SIZE 1024
-#define PAIRS_PER_INVOCATION 2
+#define BLOCK_SIZE 512
+#define DIGITS 256
+#define INVOCATIONS 256
+#define SPLATS_PER_INVOCATION (BLOCK_SIZE / INVOCATIONS)
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = INVOCATIONS, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer State {
 	SplatState data;
 }
 state;
 
-layout(set = 0, binding = 1, std430) restrict buffer SortBuffer {
+layout(set = 0, binding = 1, std430) restrict readonly buffer Source {
+	uvec2 data[]; // Key and projected splat index.
+}
+source;
+
+// Ordered by digit first and block second.
+layout(set = 0, binding = 2, std430) restrict buffer Offsets {
+	uint data[];
+}
+offsets;
+
+#ifdef MODE_SCATTER
+layout(set = 0, binding = 3, std430) restrict writeonly buffer Destination {
 	uvec2 data[];
 }
-sort_buffer;
+destination;
+#endif
 
 layout(push_constant, std430) uniform Params {
-	uint stride; // Between compared elements.
-	bool mirror; // Set in the first step of a merge, which compares with the second sequence reversed.
-	uint pad[2];
+	uint shift; // Of the lowest bit of the digit.
+	uint pad[3];
 }
 params;
 
-// Returns the two elements compared by a pair, for sequences of twice the stride.
-uvec2 get_pair(uint p_pair, uint p_stride, bool p_mirror) {
-	uint low = p_pair & (p_stride - 1);
-	uint base = (p_pair - low) * 2;
-	return uvec2(base + low, p_mirror ? base + p_stride * 2 - 1 - low : base + low + p_stride);
-}
+#ifdef MODE_COUNT
 
-#ifdef MODE_STEP
+shared uint counts[DIGITS];
 
 void main() {
-	uint count = state.data.visible_count;
-	for (uint i = 0; i < PAIRS_PER_INVOCATION; i++) {
-		uvec2 pair = get_pair(gl_GlobalInvocationID.x * PAIRS_PER_INVOCATION + i, params.stride, params.mirror);
-		// Missing elements count as the largest ones, so they are always in place already.
-		if (pair.y < count) {
-			uvec2 a = sort_buffer.data[pair.x];
-			uvec2 b = sort_buffer.data[pair.y];
-			if (a.x > b.x) {
-				sort_buffer.data[pair.x] = b;
-				sort_buffer.data[pair.y] = a;
-			}
-		}
-	}
-}
+	uint local_index = gl_LocalInvocationIndex;
+	counts[local_index] = 0;
+	memoryBarrierShared();
+	barrier();
 
-#else
-
-shared uvec2 block[BLOCK_SIZE];
-
-void run_step(uint p_stride, bool p_mirror, uint p_count) {
-	for (uint i = 0; i < PAIRS_PER_INVOCATION; i++) {
-		uvec2 pair = get_pair(gl_LocalInvocationIndex * PAIRS_PER_INVOCATION + i, p_stride, p_mirror);
-		if (pair.y < p_count) {
-			uvec2 a = block[pair.x];
-			uvec2 b = block[pair.y];
-			if (a.x > b.x) {
-				block[pair.x] = b;
-				block[pair.y] = a;
-			}
+	for (uint i = local_index; i < BLOCK_SIZE; i += INVOCATIONS) {
+		uint index = gl_WorkGroupID.x * BLOCK_SIZE + i;
+		if (index < state.data.visible_count) {
+			atomicAdd(counts[(source.data[index].x >> params.shift) & (DIGITS - 1)], 1);
 		}
 	}
 	memoryBarrierShared();
 	barrier();
+
+	uint block_count = state.data.sort_offset_count / DIGITS;
+	offsets.data[local_index * block_count + gl_WorkGroupID.x] = counts[local_index];
 }
 
-void main() {
-	uint first = gl_WorkGroupID.x * BLOCK_SIZE;
-	uint total = state.data.visible_count;
-	uint count = total > first ? min(total - first, BLOCK_SIZE) : 0;
-
-	for (uint i = gl_LocalInvocationIndex; i < count; i += gl_WorkGroupSize.x) {
-		block[i] = sort_buffer.data[first + i];
-	}
-	memoryBarrierShared();
-	barrier();
-
-#ifdef MODE_BLOCK
-	for (uint size = 1; size < BLOCK_SIZE; size *= 2) {
-		run_step(size, true, count);
-		for (uint stride = size / 2; stride > 0; stride /= 2) {
-			run_step(stride, false, count);
-		}
-	}
-#else
-	for (uint stride = BLOCK_SIZE / 2; stride > 0; stride /= 2) {
-		run_step(stride, false, count);
-	}
 #endif
 
-	for (uint i = gl_LocalInvocationIndex; i < count; i += gl_WorkGroupSize.x) {
-		sort_buffer.data[first + i] = block[i];
+#ifdef MODE_SCATTER
+
+#define MASK_WORDS (BLOCK_SIZE / 32)
+
+// One bit per splat of the block, for each digit. Tells how many splats with the same digit come before.
+shared uint masks[DIGITS * MASK_WORDS];
+
+void main() {
+	uint local_index = gl_LocalInvocationIndex;
+	for (uint i = local_index; i < DIGITS * MASK_WORDS; i += INVOCATIONS) {
+		masks[i] = 0;
+	}
+	memoryBarrierShared();
+	barrier();
+
+	uvec2 splats[SPLATS_PER_INVOCATION];
+	for (uint i = 0; i < SPLATS_PER_INVOCATION; i++) {
+		uint block_index = i * INVOCATIONS + local_index;
+		uint index = gl_WorkGroupID.x * BLOCK_SIZE + block_index;
+		if (index < state.data.visible_count) {
+			splats[i] = source.data[index];
+			uint digit = (splats[i].x >> params.shift) & (DIGITS - 1);
+			atomicOr(masks[digit * MASK_WORDS + block_index / 32], 1u << (block_index % 32));
+		}
+	}
+	memoryBarrierShared();
+	barrier();
+
+	uint block_count = state.data.sort_offset_count / DIGITS;
+	for (uint i = 0; i < SPLATS_PER_INVOCATION; i++) {
+		uint block_index = i * INVOCATIONS + local_index;
+		if (gl_WorkGroupID.x * BLOCK_SIZE + block_index < state.data.visible_count) {
+			uint digit = (splats[i].x >> params.shift) & (DIGITS - 1);
+			uint word = block_index / 32;
+			uint rank = bitCount(masks[digit * MASK_WORDS + word] & ((1u << (block_index % 32)) - 1));
+			for (uint j = 0; j < word; j++) {
+				rank += bitCount(masks[digit * MASK_WORDS + j]);
+			}
+			destination.data[offsets.data[digit * block_count + gl_WorkGroupID.x] + rank] = splats[i];
+		}
 	}
 }
 

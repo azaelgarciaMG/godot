@@ -803,6 +803,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				InstanceGaussianSplatData *gaussian_splat = memnew(InstanceGaussianSplatData);
 				gaussian_splat->instance = RSG::gaussian_splat_storage->gaussian_splat_instance_create(p_base);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_layer_mask(gaussian_splat->instance, instance->layer_mask);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lod_bias(gaussian_splat->instance, instance->lod_bias);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_light_transform, instance->splat_baked_light_size, instance->splat_baked_light, instance->splat_normals);
 				instance->base_data = gaussian_splat;
@@ -1638,6 +1639,9 @@ void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_l
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		ERR_FAIL_NULL(geom->geometry_instance);
 		geom->geometry_instance->set_lod_bias(p_lod_bias);
+	} else if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
+		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_lod_bias(gaussian_splat->instance, p_lod_bias);
 	}
 }
 

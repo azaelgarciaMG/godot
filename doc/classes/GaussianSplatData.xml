@@ -24,7 +24,7 @@
 		<method name="get_splat_count" qualifiers="const">
 			<return type="int" />
 			<description>
-				Returns the number of splats.
+				Returns the number of splats. This doesn't include the additional ones that are used from far away, see [member GaussianSplat3D.lod_bias].
 			</description>
 		</method>
 	</methods>

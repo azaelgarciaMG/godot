@@ -13,6 +13,10 @@ layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE, local_size_z = 1) in;
 
 #define INVOCATION_COUNT (TILE_SIZE * TILE_SIZE)
 #define BATCH_SIZE 128
+// Each batch is filled with splats from this many entries. Most of them don't cover the tile.
+#define ENTRIES_PER_INVOCATION 1
+#define WINDOW_SIZE (INVOCATION_COUNT * ENTRIES_PER_INVOCATION)
+#define WINDOW_WORDS (WINDOW_SIZE / 32)
 // Pixels count as opaque once this little of what is behind them would be visible.
 #define MAX_TRANSMITTANCE (1.0 / 128.0)
 // Pixels only go through the splats overlapping their part of the tile.
@@ -82,7 +86,14 @@ shared vec3 batch_surfaces[BATCH_SIZE]; // Depth value at the center, and how it
 shared vec3 batch_normals[BATCH_SIZE]; // Null if there is none.
 #endif
 shared uint batch_masks[SUBTILE_COUNT * MASK_WORDS]; // Splats of the batch that overlap each subtile.
+shared uint window_masks[WINDOW_WORDS]; // Entries of the window that can cover the tile.
 shared uint unfinished;
+
+// Whether the part of the bin that is covered by a splat includes some of the tile.
+bool entry_overlaps_tile(uint p_entry, uvec2 p_first_part, uvec2 p_last_part) {
+	uvec4 parts = (uvec4(p_entry) >> uvec4(ENTRY_INDEX_BITS, ENTRY_INDEX_BITS + 2, ENTRY_INDEX_BITS + 4, ENTRY_INDEX_BITS + 6)) & 3u;
+	return all(lessThanEqual(parts.xy, p_last_part)) && all(greaterThanEqual(parts.zw, p_first_part));
+}
 
 void main() {
 	uint local_index = gl_LocalInvocationIndex;
@@ -99,6 +110,10 @@ void main() {
 	uint chunk_count = state.data.chunk_count;
 	uint first = min(offsets.data[bin * chunk_count], params.entry_capacity);
 	uint last = min(offsets.data[(bin + 1) * chunk_count], params.entry_capacity);
+
+	uvec2 tile_in_bin = gl_WorkGroupID.xy * TILE_SIZE - bin_position * params.bin_size;
+	uvec2 first_part = tile_in_bin * 4 / params.bin_size;
+	uvec2 last_part = (tile_in_bin + TILE_SIZE - 1) * 4 / params.bin_size;
 
 	bool on_screen = all(lessThan(pixel, params.screen_size));
 	bool finished = !on_screen;
@@ -124,9 +139,13 @@ void main() {
 	vec3 normal_sum = vec3(0.0);
 #endif
 
-	for (uint batch_first = first; batch_first < last; batch_first += BATCH_SIZE) {
+	uint window_first = first;
+	while (window_first < last) {
 		for (uint i = local_index; i < SUBTILE_COUNT * MASK_WORDS; i += INVOCATION_COUNT) {
 			batch_masks[i] = 0;
+		}
+		if (local_index < WINDOW_WORDS) {
+			window_masks[local_index] = 0;
 		}
 		if (local_index == 0) {
 			unfinished = 0;
@@ -134,24 +153,58 @@ void main() {
 		memoryBarrierShared();
 		barrier();
 
-		if (local_index < BATCH_SIZE && batch_first + local_index < last) {
-			uint splat_index = entries.data[batch_first + local_index];
+		uint window_entries[ENTRIES_PER_INVOCATION];
+		for (uint i = 0; i < ENTRIES_PER_INVOCATION; i++) {
+			uint index = i * INVOCATION_COUNT + local_index;
+			if (window_first + index < last) {
+				window_entries[i] = entries.data[window_first + index];
+				if (entry_overlaps_tile(window_entries[i], first_part, last_part)) {
+					atomicOr(window_masks[index / 32], 1u << (index % 32));
+				}
+			}
+		}
+		memoryBarrierShared();
+		barrier();
+
+		// Take as many entries as fit in the batch, and the others next time.
+		uint word_starts[WINDOW_WORDS];
+		uint window_words = 0;
+		uint batch_count = 0;
+		while (window_words < WINDOW_WORDS) {
+			uint count = bitCount(window_masks[window_words]);
+			if (batch_count + count > BATCH_SIZE) {
+				break;
+			}
+			word_starts[window_words++] = batch_count;
+			batch_count += count;
+		}
+		window_first += window_words * 32;
+
+		for (uint entry = 0; entry < ENTRIES_PER_INVOCATION; entry++) {
+			uint window_index = entry * INVOCATION_COUNT + local_index;
+			uint word = window_index / 32;
+			uint bit = 1u << (window_index % 32);
+			if (word >= window_words || (window_masks[word] & bit) == 0) {
+				continue;
+			}
+			uint batch_index = word_starts[word] + bitCount(window_masks[word] & (bit - 1));
+			uint splat_index = window_entries[entry] & ((1u << ENTRY_INDEX_BITS) - 1);
 			ProjectedSplat splat = projected_splats.data[splat_index];
 			SplatShape shape = get_splat_shape(splat, unpackHalf2x16(splat.color_ba).y);
 			if (splat_overlaps_square(shape, tile_center - splat.center, float(TILE_SIZE) * 0.5)) {
-				batch[local_index] = splat;
+				batch[batch_index] = splat;
 #ifdef USE_LIGHTING
 				SplatSurface splat_surface = splat_surfaces.data[splat_index];
 				vec2 slope = unpackHalf2x16(splat_surface.slope) / SLOPE_SCALE;
-				batch_surfaces[local_index] = orthogonal ? vec3(1.0, slope) * splat.distance : vec3(1.0, -slope) / splat.distance;
+				batch_surfaces[batch_index] = orthogonal ? vec3(1.0, slope) * splat.distance : vec3(1.0, -slope) / splat.distance;
 #endif
 #ifdef USE_BAKED_NORMALS
-				batch_normals[local_index] = splat_surface.normal != 0 ? unpack_normal(splat_surface.normal) : vec3(0.0);
+				batch_normals[batch_index] = splat_surface.normal != 0 ? unpack_normal(splat_surface.normal) : vec3(0.0);
 #endif
 				for (uint i = 0; i < SUBTILE_COUNT; i++) {
 					vec2 subtile_center = (vec2(gl_WorkGroupID.xy * SUBTILES_PER_SIDE + uvec2(i % SUBTILES_PER_SIDE, i / SUBTILES_PER_SIDE)) + 0.5) * float(SUBTILE_SIZE);
 					if (splat_overlaps_square(shape, subtile_center - splat.center, float(SUBTILE_SIZE) * 0.5)) {
-						atomicOr(batch_masks[i * MASK_WORDS + local_index / 32], 1u << (local_index % 32));
+						atomicOr(batch_masks[i * MASK_WORDS + batch_index / 32], 1u << (batch_index % 32));
 					}
 				}
 			}

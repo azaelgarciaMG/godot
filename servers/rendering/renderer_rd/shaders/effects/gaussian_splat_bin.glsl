@@ -8,23 +8,20 @@
 //
 // MODE_SETUP: Writes the indirect dispatch arguments, once the number of visible splats is known.
 // MODE_COUNT: Counts the splats of each chunk that overlap each bin.
-// MODE_REDUCE and MODE_SCAN: Turn the counts into offsets with a prefix sum. As counts are ordered by
-// bin first and chunk second, each bin ends up with a contiguous list in the order of the chunks.
-// MODE_SCATTER: Writes the lists.
+// MODE_SCATTER: Writes the lists, after gaussian_splat_scan.glsl turned the counts into offsets. As counts are
+// ordered by bin first and chunk second, each bin ends up with a contiguous list in the order of the chunks.
 
 #include "gaussian_splat_inc.glsl"
 
 #define SCAN_BLOCK_SIZE 1024
 #define SCAN_LEVELS 3
-
-#define SORT_BLOCK_SIZE 1024
+#define SORT_BLOCK_SIZE 512
+#define SORT_DIGITS 256
 
 layout(push_constant, std430) uniform Params {
 	uvec2 bin_grid;
 	uint bin_size; // In pixels.
 	uint entry_capacity;
-	uvec3 level_offsets; // Where each level of the prefix sum starts.
-	uint level;
 }
 params;
 
@@ -37,13 +34,8 @@ layout(set = 0, binding = 0, std430) restrict buffer State {
 }
 state;
 
-layout(set = 0, binding = 1, std430) restrict writeonly buffer Offsets {
-	uint data[];
-}
-offsets;
-
 // Must match the order in GaussianSplats::IndirectDispatch.
-layout(set = 0, binding = 2, std430) restrict writeonly buffer DispatchArguments {
+layout(set = 0, binding = 1, std430) restrict writeonly buffer DispatchArguments {
 	uint data[];
 }
 dispatch_arguments;
@@ -54,33 +46,26 @@ void set_dispatch(uint p_index, uint p_groups) {
 	dispatch_arguments.data[p_index * 3 + 2] = 1;
 }
 
+void set_scan_dispatches(uint p_index, uint p_count) {
+	for (uint i = 0; i < SCAN_LEVELS; i++) {
+		p_count = (p_count + SCAN_BLOCK_SIZE - 1) / SCAN_BLOCK_SIZE;
+		set_dispatch(p_index + i, p_count);
+	}
+}
+
 void main() {
 	uint count = state.data.visible_count;
 	// This drops the farthest splats if there are too many.
 	uint chunk_count = min((count + CHUNK_SIZE - 1) / CHUNK_SIZE, MAX_CHUNKS);
-	uint bin_count = params.bin_grid.x * params.bin_grid.y;
-	uint offset_count = chunk_count * bin_count + 1;
-
 	state.data.chunk_count = chunk_count;
-	state.data.offset_count = offset_count;
-	// The prefix sum leaves the total here.
-	offsets.data[offset_count - 1] = 0;
+	state.data.offset_count = chunk_count * params.bin_grid.x * params.bin_grid.y + 1;
+	set_dispatch(0, chunk_count);
+	set_scan_dispatches(1, state.data.offset_count);
 
-	uint index = 0;
-	set_dispatch(index++, chunk_count);
-
-	uint level_size = offset_count;
-	for (uint i = 0; i < SCAN_LEVELS; i++) {
-		level_size = (level_size + SCAN_BLOCK_SIZE - 1) / SCAN_BLOCK_SIZE;
-		set_dispatch(index++, level_size);
-	}
-
-	set_dispatch(index++, (count + SORT_BLOCK_SIZE - 1) / SORT_BLOCK_SIZE);
-	// Each of the following merges sorted sequences, if there is more than one.
-	uint padded_blocks = count > SORT_BLOCK_SIZE ? 2u << findMSB((count - 1) / SORT_BLOCK_SIZE) : 0;
-	for (uint size = 1; size < 65536; size *= 2) {
-		set_dispatch(index++, size < padded_blocks ? padded_blocks : 0);
-	}
+	uint sort_blocks = (count + SORT_BLOCK_SIZE - 1) / SORT_BLOCK_SIZE;
+	state.data.sort_offset_count = sort_blocks * SORT_DIGITS;
+	set_dispatch(1 + SCAN_LEVELS, sort_blocks);
+	set_scan_dispatches(2 + SCAN_LEVELS, state.data.sort_offset_count);
 }
 
 #endif
@@ -168,6 +153,10 @@ void main() {
 	uint chunk_count = state.data.chunk_count;
 
 #ifdef MODE_COUNT
+	if (sorted_index == 0) {
+		// The prefix sum leaves the total here.
+		offsets.data[state.data.offset_count - 1] = 0;
+	}
 	for (uint bin = local_index; bin < bin_count; bin += CHUNK_SIZE) {
 		uint count = 0;
 		for (uint i = 0; i < MASK_WORDS; i++) {
@@ -189,78 +178,14 @@ void main() {
 				entry += bitCount(masks[bin * MASK_WORDS + i]);
 			}
 			if (entry < params.entry_capacity) {
-				entries.data[entry] = splat_index;
+				vec2 bin_position = center / float(params.bin_size) - vec2(x, y);
+				vec2 bin_bounds = shape.bounds / float(params.bin_size);
+				uvec2 first_part = uvec2(clamp(floor((bin_position - bin_bounds) * 4.0), 0.0, 3.0));
+				uvec2 last_part = uvec2(clamp(floor((bin_position + bin_bounds) * 4.0), 0.0, 3.0));
+				uint parts = first_part.x | (first_part.y << 2) | (last_part.x << 4) | (last_part.y << 6);
+				entries.data[entry] = splat_index | (parts << ENTRY_INDEX_BITS);
 			}
 		}
-	}
-#endif
-}
-
-#endif
-
-#if defined(MODE_REDUCE) || defined(MODE_SCAN)
-
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
-
-#define VALUES_PER_INVOCATION (SCAN_BLOCK_SIZE / 256)
-
-layout(set = 0, binding = 0, std430) restrict buffer State {
-	SplatState data;
-}
-state;
-
-layout(set = 0, binding = 1, std430) restrict buffer Offsets {
-	uint data[];
-}
-offsets;
-
-shared uint sums[256];
-
-void main() {
-	uint local_index = gl_LocalInvocationIndex;
-
-	uint level_size = state.data.offset_count;
-	for (uint i = 0; i < params.level; i++) {
-		level_size = (level_size + SCAN_BLOCK_SIZE - 1) / SCAN_BLOCK_SIZE;
-	}
-
-	uint first = gl_WorkGroupID.x * SCAN_BLOCK_SIZE + local_index * VALUES_PER_INVOCATION;
-	uint values[VALUES_PER_INVOCATION];
-	uint sum = 0;
-	for (uint i = 0; i < VALUES_PER_INVOCATION; i++) {
-		values[i] = first + i < level_size ? offsets.data[params.level_offsets[params.level] + first + i] : 0;
-		sum += values[i];
-	}
-
-	sums[local_index] = sum;
-	memoryBarrierShared();
-	barrier();
-
-	for (uint size = 1; size < 256; size *= 2) {
-		if ((local_index & size) != 0) {
-			sums[local_index] += sums[(local_index & ~(size - 1)) - 1];
-		}
-		memoryBarrierShared();
-		barrier();
-	}
-
-#ifdef MODE_REDUCE
-	if (local_index == 0) {
-		offsets.data[params.level_offsets[params.level + 1] + gl_WorkGroupID.x] = sums[255];
-	}
-#else
-	uint value = local_index > 0 ? sums[local_index - 1] : 0;
-	if (params.level + 1 < SCAN_LEVELS) {
-		value += offsets.data[params.level_offsets[params.level + 1] + gl_WorkGroupID.x];
-	}
-	for (uint i = 0; i < VALUES_PER_INVOCATION; i++) {
-		if (first + i < level_size) {
-			offsets.data[params.level_offsets[params.level] + first + i] = value;
-			if (params.level == 0 && first + i == level_size - 1) {
-				state.data.entry_count = value;
-			}
-		}
-		value += values[i];
 	}
 #endif
 }

@@ -43,6 +43,7 @@ class GaussianSplat3D : public VisualInstance3D {
 	float captured_light_energy = 1.0;
 	float scene_light_energy = 1.0;
 	float surface_shading = 0.0;
+	float lod_bias = 1.0;
 
 	float bake_cell_size = 0.04;
 	bool bake_splat_shadows = false;
@@ -70,6 +71,9 @@ public:
 
 	void set_surface_shading(float p_amount);
 	float get_surface_shading() const;
+
+	void set_lod_bias(float p_bias);
+	float get_lod_bias() const;
 
 	void set_baked_light(const Ref<GaussianSplatBakedLight> &p_baked_light);
 	Ref<GaussianSplatBakedLight> get_baked_light() const;

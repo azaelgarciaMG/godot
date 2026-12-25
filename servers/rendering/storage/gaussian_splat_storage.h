@@ -31,9 +31,11 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/basis.h"
 #include "core/math/color.h"
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
+#include "core/math/vector2.h"
 #include "core/math/vector3i.h"
 #include "core/templates/paged_array.h"
 #include "core/templates/rid.h"
@@ -44,6 +46,13 @@
 // This base class doubles as the implementation for rendering backends without splat support, which
 // hand out null RIDs and ignore everything else. Only the RD backend overrides it.
 class RendererGaussianSplatStorage {
+	static float _get_lod_fade(float p_error, float p_max_error) {
+		if (p_error <= p_max_error * LOD_FADE_START) {
+			return 1.0f;
+		}
+		return p_error >= p_max_error ? 0.0f : (p_max_error - p_error) / (p_max_error * (1.0f - LOD_FADE_START));
+	}
+
 public:
 	static constexpr int MAX_SH_DEGREE = 3;
 
@@ -64,6 +73,37 @@ public:
 		uint16_t sh_scale; // Largest magnitude of the other coefficients, as half float.
 	};
 	static_assert(sizeof(PackedSplat) == 32);
+
+	// Splats are culled in chunks of consecutive ones. Chunks can form a tree for the level of detail, where the
+	// splats of each chunk replace those of all chunks below it.
+	static constexpr uint32_t CHUNK_SPLATS = 256;
+	static constexpr uint32_t NO_PARENT = UINT32_MAX;
+	struct Chunk {
+		float position[3]; // Of the bounds, which also enclose the chunks below it.
+		float size[3];
+		uint32_t first_splat;
+		uint32_t splat_count;
+		float error; // How far off its splats are from the original ones. Can't be lower than for the chunks below it.
+		uint32_t parent; // Always comes later, or NO_PARENT.
+
+		AABB get_aabb() const { return AABB(Vector3(position[0], position[1], position[2]), Vector3(size[0], size[1], size[2])); }
+		void set_aabb(const AABB &p_aabb) {
+			for (int i = 0; i < 3; i++) {
+				position[i] = p_aabb.position[i];
+				size[i] = p_aabb.size[i];
+			}
+		}
+	};
+	static_assert(sizeof(Chunk) == 40);
+
+	// Chunks fade in and out while their error on the screen is between this fraction of the allowed one and all of it.
+	static constexpr float LOD_FADE_START = 0.8f;
+
+	// How much of a chunk is drawn. Parents never have a lower error, so this adds up to 1 for each of the finest
+	// chunks and those above it.
+	static float get_lod_weight(float p_error, float p_parent_error, float p_max_error) {
+		return _get_lod_fade(p_error, p_max_error) - _get_lod_fade(p_parent_error, p_max_error);
+	}
 
 	// The other coefficients are in a separate buffer, as their number depends on the degree. They are RGB
 	// interleaved, and use 4 bits each from the lowest to the highest bits of 32-bit words. Each splat is
@@ -121,6 +161,18 @@ public:
 		return Math::pow(2.0f, MIN_LOG_SCALE + float(p_packed) / 65535.0f * (MAX_LOG_SCALE - MIN_LOG_SCALE));
 	}
 
+	// Splats are cut off at 3 standard deviations.
+	static AABB get_splat_aabb(const PackedSplat &p_splat) {
+		const Basis rotation(unpack_rotation(p_splat.rotation));
+		Vector3 extents;
+		for (int i = 0; i < 3; i++) {
+			const Vector3 axis = rotation.get_column(i) * unpack_scale(p_splat.scale[i]);
+			extents += axis * axis;
+		}
+		extents = Vector3(Math::sqrt(extents.x), Math::sqrt(extents.y), Math::sqrt(extents.z)) * 3.0;
+		return AABB(Vector3(p_splat.position[0], p_splat.position[1], p_splat.position[2]) - extents, extents * 2.0);
+	}
+
 	static uint32_t pack_sh_coefficient(float p_coefficient, float p_sh_scale) {
 		const float normalized = p_sh_scale > 0.0f ? p_coefficient / p_sh_scale : 0.0f;
 		return uint32_t(CLAMP(int(Math::round(normalized * SH_QUANTIZED_MAX)), -SH_QUANTIZED_MAX, SH_QUANTIZED_MAX) + SH_QUANTIZED_MAX);
@@ -164,7 +216,7 @@ public:
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
 
-	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb) {}
+	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {}
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const { return AABB(); }
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }
@@ -172,6 +224,7 @@ public:
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
+	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {}
 	// Normals are optional. There is one for each splat, see pack_normal().
 	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, const Transform3D &p_transform, const Vector3i &p_size, const Vector<uint8_t> &p_data, const Vector<uint8_t> &p_normals) {}
 
