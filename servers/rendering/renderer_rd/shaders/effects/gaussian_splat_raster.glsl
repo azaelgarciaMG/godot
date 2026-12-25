@@ -69,6 +69,10 @@ layout(r32ui, set = 0, binding = 8) uniform restrict writeonly uimage2D dest_sur
 layout(r32ui, set = 0, binding = 9) uniform restrict writeonly uimage2D dest_normal;
 #endif
 
+#ifdef USE_PAINT
+layout(rgba16f, set = 0, binding = 10) uniform restrict writeonly image2D dest_original_color;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	uvec2 bin_grid;
 	uint bin_size; // In pixels.
@@ -84,6 +88,9 @@ shared vec3 batch_surfaces[BATCH_SIZE]; // Depth value at the center, and how it
 #endif
 #ifdef USE_BAKED_NORMALS
 shared vec3 batch_normals[BATCH_SIZE]; // Null if there is none.
+#endif
+#ifdef USE_PAINT
+shared vec3 batch_original_colors[BATCH_SIZE];
 #endif
 shared uint batch_masks[SUBTILE_COUNT * MASK_WORDS]; // Splats of the batch that overlap each subtile.
 shared uint window_masks[WINDOW_WORDS]; // Entries of the window that can cover the tile.
@@ -137,6 +144,9 @@ void main() {
 #endif
 #ifdef USE_BAKED_NORMALS
 	vec3 normal_sum = vec3(0.0);
+#endif
+#ifdef USE_PAINT
+	vec3 original_color = vec3(0.0);
 #endif
 
 	uint window_first = first;
@@ -201,6 +211,9 @@ void main() {
 #ifdef USE_BAKED_NORMALS
 				batch_normals[batch_index] = splat_surface.normal != 0 ? unpack_normal(splat_surface.normal) : vec3(0.0);
 #endif
+#ifdef USE_PAINT
+				batch_original_colors[batch_index] = vec3(unpackHalf2x16(splat_surface.original_color_rg), unpackHalf2x16(splat_surface.original_color_b).x);
+#endif
 				for (uint i = 0; i < SUBTILE_COUNT; i++) {
 					vec2 subtile_center = (vec2(gl_WorkGroupID.xy * SUBTILES_PER_SIDE + uvec2(i % SUBTILES_PER_SIDE, i / SUBTILES_PER_SIDE)) + 0.5) * float(SUBTILE_SIZE);
 					if (splat_overlaps_square(shape, subtile_center - splat.center, float(SUBTILE_SIZE) * 0.5)) {
@@ -257,10 +270,16 @@ void main() {
 
 				// Blended in the sRGB-encoded space splats are trained in.
 				color += vec3(unpackHalf2x16(batch[index].color_rg), color_ba.x) * (alpha * transmittance);
+#ifdef USE_PAINT
+				original_color += batch_original_colors[index] * (alpha * transmittance);
+#endif
 				transmittance *= 1.0 - alpha;
 				if (transmittance < MAX_TRANSMITTANCE) {
 					// Fill in for the splats that are skipped, assuming that they have the same color.
 					color /= 1.0 - transmittance;
+#ifdef USE_PAINT
+					original_color /= 1.0 - transmittance;
+#endif
 					transmittance = 0.0;
 					finished = true;
 					break;
@@ -297,6 +316,9 @@ void main() {
 			packed_normal = octahedron.x | (octahedron.y << 12) | (average_length << 24);
 		}
 		imageStore(dest_normal, pixel, uvec4(packed_normal));
+#endif
+#ifdef USE_PAINT
+		imageStore(dest_original_color, pixel, vec4(original_color, 1.0 - transmittance));
 #endif
 	}
 }

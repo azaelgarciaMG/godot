@@ -178,6 +178,43 @@ public:
 		return uint32_t(CLAMP(int(Math::round(normalized * SH_QUANTIZED_MAX)), -SH_QUANTIZED_MAX, SH_QUANTIZED_MAX) + SH_QUANTIZED_MAX);
 	}
 
+	// Splats that were painted with baked light have this too. Their colors already include the light, so it's only
+	// needed to add the light of real-time lights.
+	struct PackedPaint {
+		uint32_t tint; // What the original color was multiplied by, see pack_tint().
+		uint32_t normal; // Of the surface that the splat lies on, see pack_normal().
+	};
+	static_assert(sizeof(PackedPaint) == 8);
+
+	// Tints aren't lower than this, which already looks black. Otherwise the original color would be lost.
+	static constexpr float MIN_LOG_TINT = -5.0f;
+	static constexpr float MAX_LOG_TINT = 5.0f;
+
+	// Stored as base 2 logarithms with 10 bits each, with red in the lowest ones.
+	static uint32_t pack_tint(const Vector3 &p_tint) {
+		uint32_t packed = 0;
+		for (int i = 0; i < 3; i++) {
+			const float normalized = (Math::log2(MAX(float(p_tint[i]), 1e-30f)) - MIN_LOG_TINT) / (MAX_LOG_TINT - MIN_LOG_TINT);
+			packed |= uint32_t(CLAMP(Math::round(normalized * 1023.0f), 0.0f, 1023.0f)) << (i * 10);
+		}
+		return packed;
+	}
+
+	static Vector3 unpack_tint(uint32_t p_packed) {
+		Vector3 tint;
+		for (int i = 0; i < 3; i++) {
+			tint[i] = Math::pow(2.0f, MIN_LOG_TINT + float((p_packed >> (i * 10)) & 1023) / 1023.0f * (MAX_LOG_TINT - MIN_LOG_TINT));
+		}
+		return tint;
+	}
+
+	// Colors are sRGB-encoded, where multiplying the light is almost the same as multiplying the color, once shifted by
+	// a constant. These take the constant term of the spherical harmonics. The other coefficients are just multiplied.
+	static constexpr float SH_CONSTANT = 0.28209479f;
+	static constexpr float TINT_OFFSET = (0.5f + 0.055f) / SH_CONSTANT;
+	static float apply_tint(float p_color, float p_tint) { return (p_color + TINT_OFFSET) * p_tint - TINT_OFFSET; }
+	static float remove_tint(float p_color, float p_tint) { return (p_color + TINT_OFFSET) / p_tint - TINT_OFFSET; }
+
 	// Baked light is a grid of cells, which is transformed from the unit cube. There are several textures, one
 	// after the other. All of them have 4 bytes per cell, and those of indirect light have half the resolution:
 	// - Light that comes straight from lights, as RGBE9995. This is what a surface facing it receives.
@@ -212,11 +249,15 @@ public:
 		return MAX(x | (y << 16), 1u);
 	}
 
+	static Vector3 unpack_normal(uint32_t p_packed) {
+		return p_packed != 0 ? Vector3::octahedron_decode(Vector2(p_packed & 0xFFFF, p_packed >> 16) / 65535.0f) : Vector3();
+	}
+
 	virtual RID gaussian_splat_allocate() { return RID(); }
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
 
-	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {}
+	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) {}
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const { return AABB(); }
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }

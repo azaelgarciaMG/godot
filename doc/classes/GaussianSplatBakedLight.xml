@@ -4,7 +4,7 @@
 		Contains the baked light of a [GaussianSplat3D].
 	</brief_description>
 	<description>
-		Contains the light that static lights add to a [GaussianSplat3D], as a 3D grid that covers the splats. Each cell has the light that arrives there and the average direction it comes from, separately for direct and reflected light. If there was a mesh with the shape of the capture in the scene, it also has the direction that the surface of each splat is facing, see [member GaussianSplat3D.surface_shading]. This resource is created by baking light in the editor, see [member GaussianSplat3D.baked_light]. It depends on the place of the node in the scene, so it can only be shared between nodes that have the same splats, transform and lights.
+		Contains the light that static lights add to a [GaussianSplat3D], as a 3D grid that covers the splats. Each cell has the light that arrives there and the average direction it comes from, separately for direct and reflected light. If there was a mesh with the shape of the capture in the scene, it also has the direction that the surface of each splat is facing, see [member GaussianSplat3D.surface_shading]. The editor doesn't create this resource anymore, as it bakes light into the colors of the splats instead, see [GaussianSplat3D]. It depends on the place of the node in the scene, so it can only be shared between nodes that have the same splats, transform and lights.
 	</description>
 	<tutorials>
 	</tutorials>

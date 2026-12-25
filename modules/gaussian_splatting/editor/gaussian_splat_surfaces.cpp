@@ -85,7 +85,7 @@ void GaussianSplatSurfaces::set_normals(const LocalVector<Vector3> &p_normals) {
 	}
 }
 
-Vector3 GaussianSplatSurfaces::find_normal(const Vector3 &p_position, const Basis &p_deviation) const {
+Vector3 GaussianSplatSurfaces::find_normal(const Vector3 &p_position, const Basis &p_deviation, float *r_distance) const {
 	// Most splats are very close to a surface, so begin with a small distance.
 	float closest = Math::INF;
 	int32_t result = -1;
@@ -123,5 +123,27 @@ Vector3 GaussianSplatSurfaces::find_normal(const Vector3 &p_position, const Basi
 			}
 		});
 	}
+	if (r_distance) {
+		*r_distance = (p_position - triangles[result].face.get_closest_point_to(p_position)).dot(triangles[result].normal);
+	}
+	return triangles[result].normal;
+}
+
+Vector3 GaussianSplatSurfaces::find_opposite_normal(const Vector3 &p_position, const Vector3 &p_normal, float &r_distance) const {
+	float closest = MAX_THICKNESS;
+	int32_t result = -1;
+	_for_each_triangle(p_position, MAX_THICKNESS, [&](uint32_t p_index) {
+		if (triangles[p_index].normal.dot(p_normal) < -0.7) {
+			const float distance = triangles[p_index].face.get_closest_point_to(p_position).distance_to(p_position);
+			if (distance < closest) {
+				closest = distance;
+				result = p_index;
+			}
+		}
+	});
+	if (result == -1) {
+		return Vector3();
+	}
+	r_distance = (p_position - triangles[result].face.get_closest_point_to(p_position)).dot(triangles[result].normal);
 	return triangles[result].normal;
 }

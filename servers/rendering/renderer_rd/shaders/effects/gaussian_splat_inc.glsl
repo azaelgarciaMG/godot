@@ -67,6 +67,10 @@ struct SplatSurface {
 #ifdef USE_BAKED_NORMALS
 	uint normal; // In view space, see pack_normal().
 #endif
+#ifdef USE_PAINT
+	uint original_color_rg; // Without baked light. Half floats, sRGB-encoded.
+	uint original_color_b;
+#endif
 };
 
 vec2 normal_to_octahedron(vec3 p_normal) {
@@ -88,6 +92,11 @@ uint pack_normal(vec3 p_normal) {
 
 vec3 unpack_normal(uint p_normal) {
 	return octahedron_to_normal(unpackUnorm2x16(p_normal) * 2.0 - 1.0);
+}
+
+// How much larger the sRGB-encoded color is for a splat with paint, see RendererGaussianSplatStorage::pack_tint().
+vec3 unpack_tint(uint p_tint) {
+	return exp2(vec3((uvec3(p_tint) >> uvec3(0, 10, 20)) & 1023u) * (10.0 / 1023.0) - 5.0);
 }
 
 vec3 srgb_to_linear(vec3 p_color) {

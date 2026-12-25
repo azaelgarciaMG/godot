@@ -35,8 +35,12 @@
 
 #include "core/math/color.h"
 #include "core/math/transform_3d.h"
+#include "core/math/vector3i.h"
+#include "core/math/vector4.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/gaussian_splat_3d.h"
+#include "servers/rendering/storage/gaussian_splat_storage.h"
 
 class Image;
 class Light3D;
@@ -86,6 +90,8 @@ private:
 		float shadow_opacity = 0.0f;
 		float shadow_bias = 0.0f;
 		uint32_t shadow_caster_mask = 0;
+
+		float get_reach() const { return range + (area_width.length() + area_height.length()) * 0.5f; }
 	};
 
 	// One way to pick a point of a splat or cell, and a point of a light.
@@ -121,6 +127,19 @@ private:
 	// If fewer splats have a surface, there is no mesh of the capture, or it's incomplete.
 	static constexpr float MIN_SURFACE_COVERAGE = 0.75f;
 
+	// Points of splats are moved this far in front of their surface. It's a bit bumpy, and would shadow itself.
+	static constexpr float SURFACE_OFFSET = 0.02f;
+	// Reflected light is taken from this many cells in front of the surface.
+	static constexpr float REFLECTION_OFFSET = 1.25f;
+	// Splats of thin objects can end up on the wrong side, so they follow the others around them.
+	static constexpr float VOTE_DISTANCE = 0.05f;
+	static constexpr float VOTE_DEVIATION = 0.02f;
+	static constexpr int VOTE_ROUNDS = 3;
+	// Splats are split if their color would change by more than this along one standard deviation.
+	static constexpr float MAX_TINT_STEP = 0.05f;
+	static constexpr float MAX_SPLIT_GROWTH = 0.12f; // Of the number of splats. The cost of rendering them grows about as much.
+	static constexpr int MAX_SPLIT_PASSES = 8;
+
 	struct DirectCell {
 		Vector3 light;
 		// For each color channel. These aren't normalized, the length is relative to the weight.
@@ -140,7 +159,25 @@ private:
 		uint32_t cell = 0; // The one with the indirect light that gets reflected.
 	};
 
+	struct LitSplat {
+		RendererGaussianSplatStorage::PackedSplat splat;
+		uint32_t source = 0; // The original one.
+		bool has_opposite = false; // On a thin object, where there is another surface close to it.
+		bool is_split = false; // Replaced by others.
+		float surface_distance = 0.0f; // How far it is in front of the surface.
+		Vector3 normal; // Null if there is no surface.
+		Vector3 light;
+		Vector3 slope; // How much brighter the light is after going one standard deviation along each axis.
+	};
+
+	struct VoteSplat {
+		Vector3i key; // Cell of the grid.
+		uint32_t splat = 0;
+		bool operator<(const VoteSplat &p_other) const { return key < p_other.key; }
+	};
+
 	GaussianSplat3D *node = nullptr;
+	Ref<GaussianSplatData> source;
 	bool splat_shadows = false;
 
 	AABB bounds;
@@ -164,6 +201,16 @@ private:
 	GaussianSplatSurfaces surfaces;
 	LocalVector<Vector3> smooth_normals; // For each triangle of the surfaces.
 	LocalVector<uint32_t> normals; // Per splat.
+	LocalVector<LitSplat> lit_splats;
+	uint32_t first_lit_splat = 0;
+	LocalVector<VoteSplat> vote_order;
+	HashMap<Vector3i, uint32_t> vote_cells; // Index of the first splat in each of them.
+	LocalVector<Vector4> vote_positions; // The last component is the weight.
+	LocalVector<Vector3> vote_normals;
+	uint32_t split_count = 0;
+	bool use_surfaces = false; // Only if most splats have one.
+	LocalVector<Color> reflected_light; // Per indirect cell, also where it isn't active.
+	LocalVector<Color> reflected_direction;
 
 	LocalVector<Light> lights;
 	Ref<StaticRaycaster> raycaster;
@@ -208,17 +255,38 @@ private:
 	void _smooth_block(uint32_t p_index, void *p_userdata);
 	void _bake_indirect_block(uint32_t p_index, void *p_userdata);
 	void _smooth(LocalVector<IndirectCell> &r_cells);
+	bool _smooth_surfaces(StepFunction p_step, void *p_userdata);
 	void _smooth_normals_block(uint32_t p_index, void *p_userdata);
 	void _find_normals_block(uint32_t p_index, void *p_userdata);
 	// Leaves them empty if there aren't enough surfaces. Returns false if it was canceled.
 	bool _find_normals(StepFunction p_step, void *p_userdata);
 	// Returns false if it was canceled.
 	bool _run(void (GaussianSplatLightBaker::*p_method)(uint32_t, void *), uint32_t p_count, float p_from, float p_to, const String &p_description, StepFunction p_step, void *p_userdata);
+	bool _run_with_light(void (GaussianSplatLightBaker::*p_method)(uint32_t, void *), uint32_t p_light, uint32_t p_count, float p_from, float p_to, StepFunction p_step, void *p_userdata);
+
+	bool _prepare(GaussianSplat3D *p_node, Node *p_root, bool p_painting, StepFunction p_step, void *p_userdata, String &r_error);
+	bool _bake_grid(float p_from, float p_to, StepFunction p_step, void *p_userdata);
+
+	// The columns are the axes of the splat, with the length of the standard deviation.
+	static Basis _get_deviation(const RendererGaussianSplatStorage::PackedSplat &p_splat);
+	Color _sample_cells(const LocalVector<Color> &p_cells, const Vector3 &p_position) const;
+	void _find_surfaces_block(uint32_t p_index, void *p_userdata);
+	void _vote_sides_block(uint32_t p_index, void *p_userdata);
+	void _vote_sides();
+	void _light_splats_block(uint32_t p_index, void *p_userdata);
+	void _reflect_on_splats_block(uint32_t p_index, void *p_userdata);
+	// Calculates the light of all splats from the first one on. Returns false if it was canceled.
+	bool _light_splats(uint32_t p_first, float p_from, float p_to, StepFunction p_step, void *p_userdata);
+	// Adds the new ones at the end. Returns how many more there are.
+	uint32_t _split_splats(uint32_t p_first, uint32_t p_max_count);
 
 public:
 	// Returns null in case of an error, or without one if it was canceled.
 	Ref<GaussianSplatBakedLight> bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
+	// Same, but the result are splats with the light in their colors. The source can't have any baked light.
+	Ref<GaussianSplatData> paint(GaussianSplat3D *p_node, const Ref<GaussianSplatData> &p_source, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
 
+	int get_split_count() const { return split_count; }
 	int get_light_count() const { return lights.size(); }
 	// Can be larger than what was asked for, to not run out of memory.
 	float get_cell_size() const { return cell_size; }

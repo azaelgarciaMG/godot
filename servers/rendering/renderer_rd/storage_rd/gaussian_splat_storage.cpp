@@ -60,13 +60,17 @@ void GaussianSplatStorage::_clear_data(GaussianSplat *p_gaussian_splat) {
 		RD::get_singleton()->free_rid(p_gaussian_splat->sh_buffer);
 		p_gaussian_splat->sh_buffer = RID();
 	}
+	if (p_gaussian_splat->paint_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_gaussian_splat->paint_buffer);
+		p_gaussian_splat->paint_buffer = RID();
+	}
 	p_gaussian_splat->count = 0;
 	p_gaussian_splat->sh_degree = 0;
 	p_gaussian_splat->aabb = AABB();
 	p_gaussian_splat->chunks.clear();
 }
 
-void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {
+void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) {
 	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
 	ERR_FAIL_NULL(gaussian_splat);
 	ERR_FAIL_COND(p_count < 0);
@@ -78,6 +82,7 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 	ERR_FAIL_COND_MSG(uint64_t(p_sh.size()) != sh_size, vformat("Expected %d bytes of spherical harmonics data, got %d.", sh_size, p_sh.size()));
 	ERR_FAIL_COND_MSG(splats_size > UINT32_MAX || sh_size > UINT32_MAX, "Too many Gaussian splats for a single resource.");
 	ERR_FAIL_COND(p_chunks.size() % sizeof(Chunk) != 0);
+	ERR_FAIL_COND(!p_paint.is_empty() && uint64_t(p_paint.size()) != uint64_t(p_count) * sizeof(PackedPaint));
 	LocalVector<Chunk> chunks;
 	if (p_chunks.is_empty()) {
 		// Without an order that keeps them small, this is mostly useful for the limited number of splats.
@@ -110,9 +115,17 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 		gaussian_splat->splat_buffer = RD::get_singleton()->storage_buffer_create(splats_size, p_splats);
 		// Without view-dependent colors there is no data, but the shader still needs a buffer.
 		gaussian_splat->sh_buffer = RD::get_singleton()->storage_buffer_create(MAX(sh_size, uint64_t(sizeof(uint32_t))), p_sh);
-		if (gaussian_splat->splat_buffer.is_null() || gaussian_splat->sh_buffer.is_null()) {
+		if (!p_paint.is_empty()) {
+			gaussian_splat->paint_buffer = RD::get_singleton()->storage_buffer_create(p_paint.size(), p_paint);
+		}
+		if (gaussian_splat->splat_buffer.is_null() || gaussian_splat->sh_buffer.is_null() || (!p_paint.is_empty() && gaussian_splat->paint_buffer.is_null())) {
 			_clear_data(gaussian_splat);
 			ERR_FAIL_MSG("Unable to allocate video memory for Gaussian splats.");
+		}
+		gaussian_splat->paint_has_normals = false;
+		const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(p_paint.ptr());
+		for (uint32_t i = 0; i < p_paint.size() / sizeof(PackedPaint) && !gaussian_splat->paint_has_normals; i++) {
+			gaussian_splat->paint_has_normals = paint[i].normal != 0;
 		}
 		gaussian_splat->count = p_count;
 		gaussian_splat->sh_degree = p_sh_degree;

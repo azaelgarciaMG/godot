@@ -34,11 +34,14 @@ layout(set = 0, binding = 2, std140) uniform View {
 }
 view;
 
+#define BAKED_LIGHT_NONE 0
+#define BAKED_LIGHT_IN_COLOR 0xFFFFFFFFu // The splats have paint.
+
 // Must match GaussianSplats::LightingSettings.
 struct LightingSettings {
 	float scene_light_energy;
 	uint layer_mask;
-	uint baked_light; // Index of the grid plus 1, or 0 if there is none. It includes static lights.
+	uint baked_light; // Index of the grid plus 1, or one of the following. It includes static lights.
 	float surface_shading; // How much light depends on the direction that surfaces face.
 	vec3 captured_light; // Multiplies the color.
 	bool use_baked_normals; // Instead of estimating them.
@@ -69,6 +72,10 @@ layout(set = 0, binding = 6) uniform sampler2D source_normals;
 
 #ifdef USE_BAKED_NORMALS
 layout(set = 0, binding = 7) uniform usampler2D source_baked_normals;
+#endif
+
+#ifdef USE_PAINT
+layout(set = 0, binding = 8) uniform sampler2D source_original_color;
 #endif
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -355,8 +362,12 @@ vec3 get_area_light(LightData p_light, vec3 p_position, vec3 p_normal, float p_s
 	return p_light.color * texture_color * (diffuse / M_TAU * attenuation);
 }
 
+bool has_grid(LightingSettings p_settings) {
+	return p_settings.baked_light != BAKED_LIGHT_NONE && p_settings.baked_light != BAKED_LIGHT_IN_COLOR;
+}
+
 bool affects_splats(uint p_light_mask, uint p_bake_mode, LightingSettings p_settings) {
-	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.baked_light == 0 || p_bake_mode != LIGHT_BAKE_STATIC);
+	return (p_light_mask & p_settings.layer_mask) != 0 && (p_settings.baked_light == BAKED_LIGHT_NONE || p_bake_mode != LIGHT_BAKE_STATIC);
 }
 
 vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, LightingSettings p_settings) {
@@ -482,7 +493,7 @@ bool has_scene_light(vec3 p_position, LightingSettings p_settings) {
 }
 
 bool needs_estimated_normal(vec3 p_position, LightingSettings p_settings) {
-	return p_settings.surface_shading > 0.0 && !p_settings.use_baked_normals && (p_settings.baked_light != 0 || has_scene_light(p_position, p_settings));
+	return p_settings.surface_shading > 0.0 && !p_settings.use_baked_normals && (has_grid(p_settings) || has_scene_light(p_position, p_settings));
 }
 
 // Splats only have normals if they were baked, and their shortest axis isn't a good replacement. Instead, this fits
@@ -747,19 +758,22 @@ void main() {
 #ifdef USE_LIGHTING
 	uint surface = texelFetch(source_surface, ivec2(gl_FragCoord.xy), 0).r;
 	LightingSettings settings = lighting.data[surface & LIGHTING_INDEX_MASK];
-	vec3 light = settings.captured_light;
+	vec3 original_color = color.rgb;
+#ifdef USE_PAINT
+	original_color = srgb_to_linear(texelFetch(source_original_color, ivec2(gl_FragCoord.xy), 0).rgb / color.a);
+#endif
+	color.rgb *= settings.captured_light;
 	if (settings.scene_light_energy > 0.0) {
 		float surface_distance = uintBitsToFloat(surface);
 		vec3 position = get_view_position(frag_coord, surface_distance);
 		vec4 normal = get_normal(position, settings);
 		vec3 scene_light = get_scene_light(position, normal.xyz, settings.surface_shading * normal.w, settings);
-		if (settings.baked_light != 0) {
+		if (has_grid(settings)) {
 			scene_light += get_baked_light(settings.baked_light - 1, position, normal, settings.surface_shading);
 		}
-		light += scene_light * settings.scene_light_energy;
+		// Negative lights can't remove more than what is there.
+		color.rgb = max(color.rgb + original_color * scene_light * settings.scene_light_energy, vec3(0.0));
 	}
-	// Negative lights can't remove more than what is there.
-	color.rgb *= max(light, vec3(0.0));
 #endif
 
 	frag_color = vec4(color.rgb * color.a, color.a);

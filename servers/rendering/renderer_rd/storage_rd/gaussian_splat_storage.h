@@ -44,6 +44,8 @@ public:
 		int sh_degree = 0;
 		RID splat_buffer;
 		RID sh_buffer;
+		RID paint_buffer; // Null if there is no baked light in their colors.
+		bool paint_has_normals = false;
 		AABB aabb;
 		LocalVector<Chunk> chunks;
 		Dependency dependency;
@@ -82,7 +84,7 @@ public:
 	virtual void gaussian_splat_initialize(RID p_rid) override;
 	virtual void gaussian_splat_free(RID p_rid) override;
 
-	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) override;
+	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) override;
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const override;
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) override;

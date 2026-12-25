@@ -70,11 +70,15 @@ layout(set = 1, binding = 1, std430) restrict readonly buffer SphericalHarmonics
 spherical_harmonics;
 
 #ifdef USE_BAKED_NORMALS
-// See GaussianSplatBakedLight. Only has a dummy value if they aren't used.
-layout(set = 1, binding = 2, std430) restrict readonly buffer BakedNormals {
+// What it has depends on the splats. If they don't have any of it, this is only a dummy.
+layout(set = 1, binding = 2, std430) restrict readonly buffer Extras {
 	uint data[];
 }
-baked_normals;
+extras;
+
+#define EXTRA_NONE 0
+#define EXTRA_NORMALS 1 // See GaussianSplatBakedLight.
+#define EXTRA_PAINT 2 // See RendererGaussianSplatStorage::PackedPaint.
 #endif
 
 layout(push_constant, std430) uniform Params {
@@ -84,7 +88,7 @@ layout(push_constant, std430) uniform Params {
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
-	bool use_baked_normals;
+	uint extra_type;
 	vec3 captured_light; // Only without lighting, which applies it for each pixel.
 	float pad2;
 }
@@ -162,7 +166,7 @@ vec3 evaluate_color(uint p_splat, vec3 p_constant, float p_sh_scale, vec3 p_dire
 		color -= 0.5900435899266435 * x * (xx - 3.0 * yy) * get_sh(p_splat, 15);
 	}
 
-	return max(vec3(0.5) + 0.28209479177387814 * p_constant + color * p_sh_scale, vec3(0.0));
+	return vec3(0.5) + 0.28209479177387814 * p_constant + color * p_sh_scale;
 }
 
 mat3 quaternion_to_matrix(vec4 q) {
@@ -265,6 +269,15 @@ void main() {
 	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
 	vec3 color = evaluate_color(index, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
 
+#ifdef USE_PAINT
+	vec3 original_color = color;
+	if (params.extra_type == EXTRA_PAINT) {
+		original_color = (color + 0.055) / unpack_tint(extras.data[index * 2]) - 0.055;
+	}
+	original_color = max(original_color, vec3(0.0));
+#endif
+	color = max(color, vec3(0.0));
+
 	// Light that doesn't depend on the pixel is applied here. The curve of sRGB is a power of a linear
 	// function, except for very dark colors, so this looks the same as lighting the blended color.
 	vec3 lit_color = params.captured_light == vec3(1.0) ? color : linear_to_srgb(srgb_to_linear(color) * params.captured_light);
@@ -284,7 +297,12 @@ void main() {
 	SplatSurface surface;
 	surface.slope = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
 #ifdef USE_BAKED_NORMALS
-	uint baked_normal = params.use_baked_normals ? baked_normals.data[index] : 0;
+	uint baked_normal = 0;
+	if (params.extra_type == EXTRA_PAINT) {
+		baked_normal = extras.data[index * 2 + 1];
+	} else if (params.extra_type == EXTRA_NORMALS) {
+		baked_normal = extras.data[index];
+	}
 	surface.normal = 0;
 	if (baked_normal != 0) {
 		vec3 normal = unpack_normal(baked_normal);
@@ -297,6 +315,10 @@ void main() {
 		normal = mix(mirrored_normal, -normal, smoothstep(0.1, 0.3, facing_away));
 		surface.normal = pack_normal(normal);
 	}
+#endif
+#ifdef USE_PAINT
+	surface.original_color_rg = packHalf2x16(original_color.rg);
+	surface.original_color_b = packHalf2x16(vec2(original_color.b, 0.0));
 #endif
 	splat_surfaces.data[output_index] = surface;
 #endif

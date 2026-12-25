@@ -2838,7 +2838,7 @@ void RenderingServer::_bind_methods() {
 	/* GAUSSIAN SPLATS */
 
 	ClassDB::bind_method(D_METHOD("gaussian_splat_create"), &RenderingServer::gaussian_splat_create);
-	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb", "chunks"), &RenderingServer::gaussian_splat_set_data, DEFVAL(PackedByteArray()));
+	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb", "chunks", "paint"), &RenderingServer::gaussian_splat_set_data, DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()));
 
 	/* VISIBILITY NOTIFIER */
 

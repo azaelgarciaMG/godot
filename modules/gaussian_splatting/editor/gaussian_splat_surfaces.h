@@ -46,6 +46,7 @@ class GaussianSplatSurfaces {
 	// How much farther away a surface can be if the splat is parallel to it, unlike the closest one. This
 	// separates the sides of an edge.
 	static constexpr float PARALLEL_DISTANCE = 0.04f;
+	static constexpr float MAX_THICKNESS = 0.08f; // Of objects where splats can end up closer to the wrong side.
 
 	struct Triangle {
 		Face3 face;
@@ -69,6 +70,8 @@ public:
 	void set_normals(const LocalVector<Vector3> &p_normals);
 
 	// The columns of the basis are the axes of the splat, with the length of the standard deviation. Returns a
-	// null vector if there is no surface.
-	Vector3 find_normal(const Vector3 &p_position, const Basis &p_deviation) const;
+	// null vector if there is no surface. The distance is how far the splat is in front of it.
+	Vector3 find_normal(const Vector3 &p_position, const Basis &p_deviation, float *r_distance = nullptr) const;
+	// Looks for the other side of a thin object. Returns a null vector if there is none.
+	Vector3 find_opposite_normal(const Vector3 &p_position, const Vector3 &p_normal, float &r_distance) const;
 };

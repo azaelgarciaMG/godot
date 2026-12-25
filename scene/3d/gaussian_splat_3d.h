@@ -87,6 +87,9 @@ public:
 	void set_bake_bounces(int p_bounces);
 	int get_bake_bounces() const;
 
+	// What can't be changed after baking light into the colors of the splats.
+	Dictionary get_light_settings() const;
+
 	virtual AABB get_aabb() const override;
 	virtual PackedStringArray get_configuration_warnings() const override;
 };

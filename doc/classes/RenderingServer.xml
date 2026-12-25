@@ -1659,6 +1659,7 @@
 			<param index="4" name="sh" type="PackedByteArray" />
 			<param index="5" name="aabb" type="AABB" />
 			<param index="6" name="chunks" type="PackedByteArray" default="PackedByteArray()" />
+			<param index="7" name="paint" type="PackedByteArray" default="PackedByteArray()" />
 			<description>
 				Replaces the contents of a Gaussian splat cloud with [param count] splats.
 				[param splats] contains 32 bytes per splat, in this order:
@@ -1676,6 +1677,9 @@
 				- How far its splats are from the original ones on average, as a 32-bit float. It's [code]0[/code] for the original splats, and can't be lower than for the chunks that it replaces.
 				- Index of the chunk that replaces it from farther away, as a 32-bit integer. It has to be higher than its own index, or [code]0xFFFFFFFF[/code] if there is none.
 				If [param chunks] is empty, splats are divided in the order they have, without levels of detail.
+				[param paint] is optional. If it isn't empty, the colors of the splats already include the light of static lights, so only other lights are added. It contains 8 bytes per splat, in this order:
+				- What the original color was multiplied by, as 3 values of 10 bits for red, green and blue, starting at the lowest bit. They map to a base 2 logarithm between [code]-5[/code] and [code]5[/code]. This is needed for the light of other lights, which is multiplied by the original color.
+				- Direction that the surface is facing, as two 16-bit integers with an octahedral encoding, or [code]0[/code] if it's unknown.
 			</description>
 		</method>
 		<method name="get_current_rendering_driver_name" qualifiers="const">

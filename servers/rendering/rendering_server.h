@@ -522,7 +522,7 @@ public:
 	/* GAUSSIAN SPLAT API */
 
 	virtual RID gaussian_splat_create() = 0;
-	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks = Vector<uint8_t>()) = 0;
+	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks = Vector<uint8_t>(), const Vector<uint8_t> &p_paint = Vector<uint8_t>()) = 0;
 
 	/* VISIBILITY NOTIFIER API */
 

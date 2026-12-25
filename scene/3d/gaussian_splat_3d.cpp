@@ -68,6 +68,7 @@ Ref<GaussianSplatData> GaussianSplat3D::get_splats() const {
 
 void GaussianSplat3D::_update_lighting() {
 	RS::get_singleton()->instance_set_gaussian_splat_lighting(get_instance(), captured_light_color, captured_light_energy, scene_light_energy, surface_shading);
+	update_configuration_warnings();
 }
 
 void GaussianSplat3D::set_captured_light_color(const Color &p_color) {
@@ -169,6 +170,14 @@ int GaussianSplat3D::get_bake_bounces() const {
 	return bake_bounces;
 }
 
+Dictionary GaussianSplat3D::get_light_settings() const {
+	Dictionary settings;
+	settings["captured_light"] = captured_light_color.srgb_to_linear() * captured_light_energy;
+	settings["scene_light_energy"] = scene_light_energy;
+	settings["surface_shading"] = surface_shading;
+	return settings;
+}
+
 AABB GaussianSplat3D::get_aabb() const {
 	return splats.is_valid() ? splats->get_aabb() : AABB();
 }
@@ -185,6 +194,17 @@ PackedStringArray GaussianSplat3D::get_configuration_warnings() const {
 		warnings.push_back(RTR("The baked light is empty, or was baked with a previous version of the engine. Bake the lights again."));
 	} else if (baked_light.is_valid() && !baked_light->is_made_for(splats)) {
 		warnings.push_back(RTR("The baked light is ignored because it was made for different splats. Bake the lights again."));
+	}
+
+	if (splats.is_valid() && splats->has_baked_light()) {
+		const Dictionary bake_settings = splats->get_bake_settings();
+		const Dictionary settings = get_light_settings();
+		for (const KeyValue<Variant, Variant> &kv : settings) {
+			if (bake_settings.get(kv.key, Variant()) != kv.value) {
+				warnings.push_back(RTR("The captured light, scene light energy or surface shading changed since the light was baked. Bake the lights again to update it."));
+				break;
+			}
+		}
 	}
 
 	return warnings;

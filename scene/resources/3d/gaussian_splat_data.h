@@ -44,6 +44,8 @@ class GaussianSplatData : public Resource {
 	Vector<uint8_t> splats;
 	Vector<uint8_t> sh;
 	Vector<uint8_t> chunks;
+	Vector<uint8_t> paint;
+	Dictionary bake_settings;
 	mutable uint32_t splats_hash = 0; // Calculated when needed.
 
 	void _set_data(const Dictionary &p_data);
@@ -54,11 +56,12 @@ protected:
 
 public:
 	// Takes data packed as described in `RendererGaussianSplatStorage`. With chunks, there can be more splats after
-	// the original ones, for lower levels of detail.
-	Error set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks = Vector<uint8_t>());
+	// the original ones, for lower levels of detail. With paint, the colors already include baked light.
+	Error set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks = Vector<uint8_t>(), const Vector<uint8_t> &p_paint = Vector<uint8_t>());
 	const Vector<uint8_t> &get_packed_splats() const { return splats; }
 	const Vector<uint8_t> &get_packed_sh() const { return sh; }
 	const Vector<uint8_t> &get_packed_chunks() const { return chunks; }
+	const Vector<uint8_t> &get_packed_paint() const { return paint; }
 	int get_packed_splat_count() const; // Includes the lower levels of detail.
 
 	// Identifies the splats, to detect data that was made for others. It's never 0.
@@ -67,6 +70,11 @@ public:
 	int get_splat_count() const { return splat_count; }
 	int get_sh_degree() const { return sh_degree; }
 	AABB get_aabb() const { return aabb; }
+	bool has_baked_light() const { return !paint.is_empty(); }
+
+	// How light was baked, to know when it's outdated and to bake it again. See `GaussianSplat3D`.
+	void set_bake_settings(const Dictionary &p_settings);
+	Dictionary get_bake_settings() const { return bake_settings; }
 
 	virtual RID get_rid() const override { return gaussian_splat; }
 
