@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GaussianSplatBakedLight" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Contains the light that was baked for a [GaussianSplat3D].
+	</brief_description>
+	<description>
+		Contains the light of static lights on the splats of a [GaussianSplatData], including their shadows and what the splats reflect on each other. It's created by baking light in the editor, see [member GaussianSplat3D.baked_light].
+		The splats themselves aren't part of it, so the same capture can be used with different lighting without storing it again. A file with light usually has about a tenth of the size of the splats. It only has to be baked again if the splats, the lights or static geometry change.
+		Large splats are split where the light changes, for example at the edge of a shadow. The new splats are part of this resource, and replace the original ones while it's in use.
+		[b]Note:[/b] All of the light is in video memory while the resource is loaded, with at least 8 bytes per splat and level of detail. Unlike splats, it isn't streamed.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="is_made_for" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="splats" type="GaussianSplatData" />
+			<description>
+				Returns [code]true[/code] if the light was baked for [param splats], or a copy of them. It can't be used with others.
+			</description>
+		</method>
+	</methods>
+</class>

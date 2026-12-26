@@ -30,7 +30,6 @@
 
 #include "gaussian_splat_light_baker.h"
 
-#include "../gaussian_splat_lod.h"
 #include "gaussian_splat_painter.h"
 
 #include "core/config/project_settings.h"
@@ -1320,6 +1319,9 @@ uint32_t GaussianSplatLightBaker::_split_splats(uint32_t p_first, uint32_t p_max
 	const float captured_light = _get_luminance(Vector3(captured_color.r, captured_color.g, captured_color.b));
 	const float energy = node->get_scene_light_energy();
 	for (uint32_t i = p_first; i < lit_splats.size(); i++) {
+		if (i >= source_count && i < packed_count) {
+			continue; // Lower levels of detail are small on the screen.
+		}
 		const LitSplat &lit = lit_splats[i];
 		const float light = captured_light + _get_luminance(lit.light) * energy;
 		const Basis deviation = basis * _get_deviation(lit.splat);
@@ -1368,23 +1370,23 @@ uint32_t GaussianSplatLightBaker::_split_splats(uint32_t p_first, uint32_t p_max
 	return count * (GaussianSplatPainter::SPLIT_COUNT - 1);
 }
 
-Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, const Ref<GaussianSplatData> &p_source, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error) {
+Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error) {
 	using PackedPaint = RendererGaussianSplatStorage::PackedPaint;
+	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
 
-	ERR_FAIL_NULL_V(p_node, Ref<GaussianSplatData>());
-	ERR_FAIL_NULL_V(p_root, Ref<GaussianSplatData>());
-	ERR_FAIL_COND_V(p_source.is_valid() && p_source->has_baked_light(), Ref<GaussianSplatData>());
+	ERR_FAIL_NULL_V(p_node, Ref<GaussianSplatBakedLight>());
+	ERR_FAIL_NULL_V(p_root, Ref<GaussianSplatBakedLight>());
 
-	source = p_source;
+	source = p_node->get_splats();
 	if (!_prepare(p_node, p_root, p_step, p_userdata, r_error)) {
-		return Ref<GaussianSplatData>();
+		return Ref<GaussianSplatBakedLight>();
 	}
 
 	// The grid is only needed for reflected light.
 	const float grid_end = node->get_bake_bounces() > 0 ? 0.4f : 0.0f;
 	if (node->get_bake_bounces() > 0) {
 		if (!_bake_grid(0.0f, grid_end, p_step, p_userdata)) {
-			return Ref<GaussianSplatData>();
+			return Ref<GaussianSplatBakedLight>();
 		}
 		const uint32_t cell_count = indirect_size.x * indirect_size.y * indirect_size.z;
 		reflected_light.resize(cell_count);
@@ -1404,15 +1406,16 @@ Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, c
 	}
 
 	if (use_surfaces && !_smooth_surfaces(p_step, p_userdata)) {
-		return Ref<GaussianSplatData>();
+		return Ref<GaussianSplatBakedLight>();
 	}
 
-	const uint32_t source_count = source->get_splat_count();
+	source_count = source->get_splat_count();
+	packed_count = source_data.splats.size() / sizeof(PackedSplat);
 	const uint32_t max_split_count = source_count * MAX_SPLIT_GROWTH;
-	const RendererGaussianSplatStorage::PackedSplat *source_splats = reinterpret_cast<const RendererGaussianSplatStorage::PackedSplat *>(source_data.splats.ptr());
-	lit_splats.reserve(source_count + max_split_count + max_split_count / (GaussianSplatPainter::SPLIT_COUNT - 1));
-	lit_splats.resize(source_count);
-	for (uint32_t i = 0; i < source_count; i++) {
+	const PackedSplat *source_splats = reinterpret_cast<const PackedSplat *>(source_data.splats.ptr());
+	lit_splats.reserve(packed_count + max_split_count + max_split_count / (GaussianSplatPainter::SPLIT_COUNT - 1));
+	lit_splats.resize(packed_count);
+	for (uint32_t i = 0; i < packed_count; i++) {
 		lit_splats[i].splat = source_splats[i];
 		lit_splats[i].source = i;
 	}
@@ -1422,8 +1425,8 @@ Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, c
 	split_count = 0;
 	for (int i = 0; i <= MAX_SPLIT_PASSES; i++) {
 		// The first pass is the only one with all of them.
-		if (!_light_splats(first, i == 0 ? grid_end : 0.8f, i == 0 ? 0.8f : 0.85f, p_step, p_userdata)) {
-			return Ref<GaussianSplatData>();
+		if (!_light_splats(first, i == 0 ? grid_end : 0.9f, i == 0 ? 0.9f : 0.95f, p_step, p_userdata)) {
+			return Ref<GaussianSplatBakedLight>();
 		}
 		if (i == MAX_SPLIT_PASSES) {
 			break;
@@ -1437,51 +1440,78 @@ Ref<GaussianSplatData> GaussianSplatLightBaker::paint(GaussianSplat3D *p_node, c
 		first = end;
 	}
 
-	if (p_step && p_step(0.85f, TTR("Building levels of detail..."), p_userdata)) {
-		return Ref<GaussianSplatData>();
+	if (p_step && p_step(0.95f, TTR("Compressing light..."), p_userdata)) {
+		return Ref<GaussianSplatBakedLight>();
 	}
 
-	const int sh_degree = source->get_sh_degree();
-	const uint32_t sh_stride = RendererGaussianSplatStorage::get_sh_stride(sh_degree);
-	const uint32_t count = source_count + split_count;
-	Vector<uint8_t> splats;
-	Vector<uint8_t> sh;
-	Vector<uint8_t> paint;
-	ERR_FAIL_COND_V(splats.resize(uint64_t(count) * sizeof(RendererGaussianSplatStorage::PackedSplat)) != OK, Ref<GaussianSplatData>());
-	ERR_FAIL_COND_V(sh.resize(uint64_t(count) * sh_stride) != OK, Ref<GaussianSplatData>());
-	ERR_FAIL_COND_V(paint.resize(uint64_t(count) * sizeof(PackedPaint)) != OK, Ref<GaussianSplatData>());
-	RendererGaussianSplatStorage::PackedSplat *splats_write = reinterpret_cast<RendererGaussianSplatStorage::PackedSplat *>(splats.ptrw());
-	uint32_t *sh_write = reinterpret_cast<uint32_t *>(sh.ptrw());
-	PackedPaint *paint_write = reinterpret_cast<PackedPaint *>(paint.ptrw());
+	// What remains of the splats that were added replaces the original ones, in the same chunk.
+	LocalVector<uint32_t> pieces;
+	for (uint32_t i = packed_count; i < lit_splats.size(); i++) {
+		if (!lit_splats[i].is_split) {
+			pieces.push_back(i);
+		}
+	}
+	struct SourceComparator {
+		const LitSplat *splats = nullptr;
+		bool operator()(uint32_t p_a, uint32_t p_b) const { return splats[p_a].source != splats[p_b].source ? splats[p_a].source < splats[p_b].source : p_a < p_b; }
+	};
+	SortArray<uint32_t, SourceComparator> sorter;
+	sorter.compare.splats = lit_splats.ptr();
+	sorter.sort(pieces.ptr(), pieces.size());
+
+	const uint32_t sh_stride = RendererGaussianSplatStorage::get_sh_stride(source->get_sh_degree());
+	GaussianSplatBakedLight::PackedData data;
+	ERR_FAIL_COND_V(data.paint.resize(uint64_t(packed_count + pieces.size()) * sizeof(PackedPaint)) != OK, Ref<GaussianSplatBakedLight>());
+	ERR_FAIL_COND_V(data.splats.resize(uint64_t(pieces.size()) * sizeof(PackedSplat)) != OK, Ref<GaussianSplatBakedLight>());
+	ERR_FAIL_COND_V(data.sh.resize(uint64_t(pieces.size()) * sh_stride) != OK, Ref<GaussianSplatBakedLight>());
+
+	PackedPaint *paint_write = reinterpret_cast<PackedPaint *>(data.paint.ptrw());
 	const Basis inverse = node->get_global_transform().basis.inverse();
 	const Color captured_color = node->get_captured_light_color().srgb_to_linear() * node->get_captured_light_energy();
 	const Vector3 captured_light(captured_color.r, captured_color.g, captured_color.b);
-	uint32_t index = 0;
-	for (const LitSplat &lit : lit_splats) {
-		if (lit.is_split) {
-			continue;
-		}
+	for (uint32_t i = 0; i < packed_count + pieces.size(); i++) {
+		const LitSplat &lit = lit_splats[i < packed_count ? i : pieces[i - packed_count]];
 		const Vector3 tint = GaussianSplatPainter::get_tint(captured_light + lit.light * node->get_scene_light_energy());
-		splats_write[index] = lit.splat;
-		uint32_t *splat_sh = sh_write + uint64_t(index) * (sh_stride / sizeof(uint32_t));
-		memcpy(splat_sh, source_data.sh.ptr() + uint64_t(lit.source) * sh_stride, sh_stride);
-		GaussianSplatPainter::paint(tint, sh_degree, splats_write[index], splat_sh);
-		paint_write[index].tint = RendererGaussianSplatStorage::pack_tint(tint);
+		paint_write[i].tint = RendererGaussianSplatStorage::pack_tint(tint) | (lit.is_split ? RendererGaussianSplatStorage::PAINT_REPLACED_BIT : 0);
 		// The renderer transforms it like a position, so that it's right again in the scene.
-		paint_write[index].normal = lit.normal != Vector3() ? RendererGaussianSplatStorage::pack_normal(inverse.xform(lit.normal).normalized()) : 0;
-		index++;
+		paint_write[i].normal = lit.normal != Vector3() ? RendererGaussianSplatStorage::pack_normal(inverse.xform(lit.normal).normalized()) : 0;
+	}
+
+	LocalVector<RendererGaussianSplatStorage::Chunk> source_chunks;
+	if (source_data.chunks.is_empty()) {
+		source_chunks = RendererGaussianSplatStorage::create_chunks(source_splats, packed_count);
+	} else {
+		source_chunks.resize(source_data.chunks.size() / sizeof(RendererGaussianSplatStorage::Chunk));
+		memcpy(source_chunks.ptr(), source_data.chunks.ptr(), source_data.chunks.size());
+	}
+	LocalVector<RendererGaussianSplatStorage::BakedLightChunk> chunks;
+	PackedSplat *splats_write = reinterpret_cast<PackedSplat *>(data.splats.ptrw());
+	uint8_t *sh_write = data.sh.ptrw();
+	uint32_t source_chunk = 0;
+	for (uint32_t i = 0; i < pieces.size(); i++) {
+		const LitSplat &lit = lit_splats[pieces[i]];
+		splats_write[i] = lit.splat;
+		if (sh_stride > 0) {
+			memcpy(sh_write + uint64_t(i) * sh_stride, source_data.sh.ptr() + uint64_t(lit.source) * sh_stride, sh_stride);
+		}
+		while (lit.source - source_chunks[source_chunk].first_splat >= source_chunks[source_chunk].splat_count) {
+			source_chunk++;
+			ERR_FAIL_COND_V(source_chunk == source_chunks.size(), Ref<GaussianSplatBakedLight>());
+		}
+		if (chunks.is_empty() || chunks[chunks.size() - 1].chunk != source_chunk || chunks[chunks.size() - 1].splat_count == RendererGaussianSplatStorage::CHUNK_SPLATS) {
+			chunks.push_back({ source_chunk, i, 0 });
+		}
+		chunks[chunks.size() - 1].splat_count++;
 	}
 	lit_splats.reset();
+	if (!chunks.is_empty()) {
+		data.chunks.resize(chunks.size() * sizeof(RendererGaussianSplatStorage::BakedLightChunk));
+		memcpy(data.chunks.ptrw(), chunks.ptr(), data.chunks.size());
+	}
 
-	GaussianSplatLOD lod;
-	ERR_FAIL_COND_V(lod.build(splats, sh, sh_degree, paint) != OK, Ref<GaussianSplatData>());
-
-	Ref<GaussianSplatData> result;
+	Ref<GaussianSplatBakedLight> result;
 	result.instantiate();
-	ERR_FAIL_COND_V(result->set_packed_data(count, sh_degree, lod.get_splats(), lod.get_sh(), lod.get_aabb(), lod.get_chunks(), lod.get_paint()) != OK, Ref<GaussianSplatData>());
-	Dictionary settings = node->get_light_settings();
-	settings["source"] = ResourceUID::path_to_uid(source->get_path()); // Also works after moving it.
-	settings["source_path"] = source->get_path();
-	result->set_bake_settings(settings);
+	ERR_FAIL_COND_V(result->set_packed_data(source, data) != OK, Ref<GaussianSplatBakedLight>());
+	result->set_bake_settings(node->get_light_settings());
 	return result;
 }

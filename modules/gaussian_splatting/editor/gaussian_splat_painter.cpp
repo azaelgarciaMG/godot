@@ -40,29 +40,6 @@ Vector3 GaussianSplatPainter::get_tint(const Vector3 &p_light) {
 	return Storage::unpack_tint(Storage::pack_tint(tint));
 }
 
-void GaussianSplatPainter::paint(const Vector3 &p_tint, int p_sh_degree, PackedSplat &r_splat, uint32_t *r_sh) {
-	for (int i = 0; i < 3; i++) {
-		r_splat.color[i] = Math::make_half_float(Storage::apply_tint(Math::half_to_float(r_splat.color[i]), p_tint[i]));
-	}
-
-	// The other coefficients are relative to the largest one, which can be another one now.
-	const int coefficient_count = ((p_sh_degree + 1) * (p_sh_degree + 1) - 1) * 3;
-	float coefficients[((Storage::MAX_SH_DEGREE + 1) * (Storage::MAX_SH_DEGREE + 1) - 1) * 3];
-	const float old_scale = Math::half_to_float(r_splat.sh_scale) / Storage::SH_QUANTIZED_MAX;
-	float scale = 0.0f;
-	for (int i = 0; i < coefficient_count; i++) {
-		coefficients[i] = (int((r_sh[i / 8] >> (i % 8 * 4)) & 15) - Storage::SH_QUANTIZED_MAX) * old_scale * p_tint[i % 3];
-		scale = MAX(scale, Math::abs(coefficients[i]));
-		if (i % 8 == 7 || i == coefficient_count - 1) {
-			r_sh[i / 8] = 0;
-		}
-	}
-	r_splat.sh_scale = Math::make_half_float(scale);
-	for (int i = 0; i < coefficient_count; i++) {
-		r_sh[i / 8] |= Storage::pack_sh_coefficient(coefficients[i], scale) << (i % 8 * 4);
-	}
-}
-
 void GaussianSplatPainter::split(const PackedSplat &p_splat, int p_axis, PackedSplat (&r_splats)[SPLIT_COUNT]) {
 	// Opacities don't add up when blending, so how to split a splat depends on its own opacity. These were found by
 	// minimizing the difference seen from the side, while keeping the total opacity. It's at most 0.06 for opaque

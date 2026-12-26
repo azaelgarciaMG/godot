@@ -188,54 +188,43 @@ TEST_CASE("[SceneTree][GaussianSplatting] Split splats") {
 	}
 }
 
-TEST_CASE("[SceneTree][GaussianSplatting] Paint splats") {
-	const float sh_constant = RendererGaussianSplatStorage::SH_CONSTANT;
+TEST_CASE("[SceneTree][GaussianSplatting] Tint splats") {
 	for (const Vector3 &light : { Vector3(1, 1, 1), Vector3(0.3, 0.1, 0.6), Vector3(0.9, 2.5, 0.05) }) {
 		const Vector3 tint = GaussianSplatPainter::get_tint(light);
 		for (const Color &color : { Color(0.5, 0.4, 0.6), Color(0.1, 0.8, 0.3), Color(0.25, 0.15, 0.95) }) {
-			PackedSplat splat = {};
-			for (int i = 0; i < 3; i++) {
-				splat.color[i] = Math::make_half_float((color[i] - 0.5f) / sh_constant);
-			}
-			splat.sh_scale = Math::make_half_float(0.7f);
-			// The largest one is red, and the one after it is green.
-			uint32_t sh[2] = { 0x7777770E, 0x7 };
-			sh[0] = (sh[0] & ~0xFFu) | 14u | (3u << 4);
-			GaussianSplatPainter::paint(tint, 1, splat, sh);
-
 			const Color exact = color.srgb_to_linear() * Color(light.x, light.y, light.z);
 			for (int i = 0; i < 3; i++) {
-				const float result = 0.5f + sh_constant * Math::half_to_float(splat.color[i]);
-				CHECK(result == doctest::Approx(exact.linear_to_srgb()[i]).epsilon(0.015));
-				const float original = RendererGaussianSplatStorage::remove_tint(Math::half_to_float(splat.color[i]), tint[i]);
-				CHECK(0.5f + sh_constant * original == doctest::Approx(color[i]).epsilon(0.01));
+				// Colors are sRGB-encoded. This is what the renderer does.
+				const float tinted = (color[i] + 0.055f) * tint[i] - 0.055f;
+				CHECK(tinted == doctest::Approx(exact.linear_to_srgb()[i]).epsilon(0.015));
 			}
-			const float scale = Math::half_to_float(splat.sh_scale) / RendererGaussianSplatStorage::SH_QUANTIZED_MAX;
-			CHECK((int(sh[0] & 15) - 7) * scale == doctest::Approx(0.7 * tint.x).epsilon(0.1));
-			CHECK((int((sh[0] >> 4) & 15) - 7) * scale == doctest::Approx(-0.4 * tint.y).epsilon(0.2));
-			CHECK(((sh[0] >> 8) & 15) == 7);
 		}
 	}
-
-	CHECK_MESSAGE(GaussianSplatPainter::get_tint(Vector3()).x > 0.0, "The original color has to be recoverable.");
 }
 
-// The light that was painted on the closest splat, including the captured one.
-static Vector3 get_painted_light(const Ref<GaussianSplatData> &p_splats, const Vector3 &p_position, Vector3 *r_normal = nullptr) {
-	const GaussianSplatData::PackedData data = p_splats->get_packed_data();
-	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(data.splats.ptr());
-	const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(data.paint.ptr());
-	int closest = 0;
+// The light on the closest splat that is drawn, including the captured one.
+static Vector3 get_light(const Ref<GaussianSplatBakedLight> &p_light, const Ref<GaussianSplatData> &p_source, const Vector3 &p_position, Vector3 *r_normal = nullptr) {
+	const GaussianSplatBakedLight::PackedData light = p_light->get_packed_data();
+	const GaussianSplatData::PackedData source = p_source->get_packed_data();
+	const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(light.paint.ptr());
+	const int source_count = p_source->get_packed_splat_count();
+	const int count = light.paint.size() / sizeof(PackedPaint);
+	int closest = -1;
 	float closest_distance = Math::INF;
-	for (int i = 0; i < p_splats->get_splat_count(); i++) {
-		const float distance = p_position.distance_squared_to(Vector3(splats[i].position[0], splats[i].position[1], splats[i].position[2]));
+	for (int i = 0; i < count; i++) {
+		if (paint[i].tint & RendererGaussianSplatStorage::PAINT_REPLACED_BIT) {
+			continue;
+		}
+		const PackedSplat &splat = i < source_count ? reinterpret_cast<const PackedSplat *>(source.splats.ptr())[i] : reinterpret_cast<const PackedSplat *>(light.splats.ptr())[i - source_count];
+		const float distance = p_position.distance_squared_to(Vector3(splat.position[0], splat.position[1], splat.position[2]));
 		if (distance < closest_distance) {
 			closest_distance = distance;
 			closest = i;
 		}
 	}
+	REQUIRE(closest >= 0);
 	if (r_normal) {
-		*r_normal = paint[closest].normal == 0 ? Vector3() : RendererGaussianSplatStorage::unpack_normal(paint[closest].normal);
+		*r_normal = RendererGaussianSplatStorage::unpack_normal(paint[closest].normal);
 	}
 	const Vector3 tint = RendererGaussianSplatStorage::unpack_tint(paint[closest].tint);
 	return Vector3(Math::pow(tint.x, real_t(2.4)), Math::pow(tint.y, real_t(2.4)), Math::pow(tint.z, real_t(2.4)));
@@ -268,118 +257,150 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 
 	SUBCASE("Without static lights") {
 		light->set_bake_mode(Light3D::BAKE_DYNAMIC);
-		CHECK(baker.paint(splats, source, root, nullptr, nullptr, error).is_null());
+		CHECK(baker.bake(splats, root, nullptr, nullptr, error).is_null());
 		CHECK_FALSE(error.is_empty());
 	}
 
 	SUBCASE("With lights on other layers") {
 		light->set_cull_mask(2);
-		CHECK(baker.paint(splats, source, root, nullptr, nullptr, error).is_null());
+		CHECK(baker.bake(splats, root, nullptr, nullptr, error).is_null());
 		CHECK_FALSE(error.is_empty());
 	}
 
 	SUBCASE("Out of range") {
 		light->set_param(Light3D::PARAM_RANGE, 1.0);
-		CHECK(baker.paint(splats, source, root, nullptr, nullptr, error).is_null());
+		CHECK(baker.bake(splats, root, nullptr, nullptr, error).is_null());
 		CHECK_FALSE(error.is_empty());
 	}
 
 	SUBCASE("Without splats") {
-		CHECK(baker.paint(splats, Ref<GaussianSplatData>(), root, nullptr, nullptr, error).is_null());
+		splats->set_splats(Ref<GaussianSplatData>());
+		CHECK(baker.bake(splats, root, nullptr, nullptr, error).is_null());
 		CHECK_FALSE(error.is_empty());
 	}
 
 	SUBCASE("Canceled") {
 		const auto cancel = [](float p_progress, const String &p_description, void *p_userdata) { return true; };
-		CHECK(baker.paint(splats, source, root, cancel, nullptr, error).is_null());
+		CHECK(baker.bake(splats, root, cancel, nullptr, error).is_null());
 		CHECK(error.is_empty());
 	}
 
 	SUBCASE("Light decreases with the distance") {
-		const Ref<GaussianSplatData> painted = baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(painted->has_baked_light());
-		CHECK_FALSE(source->has_baked_light());
-		CHECK(painted->get_splat_count() == source->get_splat_count() + baker.get_split_count());
-		CHECK(get_painted_light(painted, Vector3()).x == doctest::Approx(1.0 + 3.0 / 2.0).epsilon(0.03));
-		CHECK(get_painted_light(painted, Vector3()).y == doctest::Approx(1.0).epsilon(0.02));
-		CHECK(get_painted_light(painted, Vector3(1, 0, 0)).x == doctest::Approx(1.0 + 3.0 / Vector3(1, 2, 0).length()).epsilon(0.03));
+		const Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(baked->is_made_for(source));
+		CHECK(get_light(baked, source, Vector3()).x == doctest::Approx(1.0 + 3.0 / 2.0).epsilon(0.03));
+		CHECK(get_light(baked, source, Vector3()).y == doctest::Approx(1.0).epsilon(0.02));
+		CHECK(get_light(baked, source, Vector3(1, 0, 0)).x == doctest::Approx(1.0 + 3.0 / Vector3(1, 2, 0).length()).epsilon(0.03));
 	}
 
 	SUBCASE("Transformed splats") {
 		splats->set_rotation(Vector3(0, 1, 0));
 		splats->set_scale(Vector3(0.5, 0.5, 0.5));
-		const Ref<GaussianSplatData> painted = baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(get_painted_light(painted, Vector3(1, 0, 0)).x == doctest::Approx(1.0 + 3.0 / Vector3(0.5, 2, 0).length()).epsilon(0.03));
+		const Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, source, Vector3(1, 0, 0)).x == doctest::Approx(1.0 + 3.0 / Vector3(0.5, 2, 0).length()).epsilon(0.03));
 	}
 
 	SUBCASE("Settings of the node") {
 		splats->set_captured_light_energy(0.25);
 		splats->set_scene_light_energy(0.5);
-		const Ref<GaussianSplatData> painted = baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(get_painted_light(painted, Vector3()).x == doctest::Approx(0.25 + 0.5 * 3.0 / 2.0).epsilon(0.03));
-		CHECK(get_painted_light(painted, Vector3()).y == doctest::Approx(0.25).epsilon(0.02));
+		const Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, source, Vector3()).x == doctest::Approx(0.25 + 0.5 * 3.0 / 2.0).epsilon(0.03));
+		CHECK(get_light(baked, source, Vector3()).y == doctest::Approx(0.25).epsilon(0.02));
 
 		// They are part of the colors now, so there is a warning after changing them.
-		splats->set_splats(painted);
+		splats->set_baked_light(baked);
 		const int warning_count = splats->get_configuration_warnings().size();
 		splats->set_captured_light_energy(0.5);
 		CHECK(splats->get_configuration_warnings().size() == warning_count + 1);
 		splats->set_captured_light_energy(0.25);
 		CHECK(splats->get_configuration_warnings().size() == warning_count);
 
-		// All of it has to survive saving.
-		const Ref<GaussianSplatData> copy = painted->duplicate();
-		CHECK(copy->get_packed_data().paint == painted->get_packed_data().paint);
-		CHECK(copy->get_bake_settings() == painted->get_bake_settings());
+		// The light only fits the splats that it was baked for.
+		const Ref<GaussianSplatData> other = create_squares({ Plane(0, 0.1, 0, 1.5) });
+		CHECK(other->get_splat_count() == source->get_splat_count());
+		CHECK_FALSE(baked->is_made_for(other));
+		splats->set_splats(other);
+		CHECK(splats->get_configuration_warnings().size() == warning_count + 1);
 
-		// Baking again needs the original splats.
-		ERR_PRINT_OFF;
-		GaussianSplatLightBaker other_baker;
-		CHECK(other_baker.paint(splats, painted, root, nullptr, nullptr, error).is_null());
-		ERR_PRINT_ON;
-		GaussianSplatLightBaker another_baker;
-		const Ref<GaussianSplatData> again = another_baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(again.is_valid());
-		CHECK(again->get_splat_count() == painted->get_splat_count());
-		CHECK(get_painted_light(again, Vector3()).is_equal_approx(get_painted_light(painted, Vector3())));
+		// All of it has to survive saving.
+		const Ref<GaussianSplatBakedLight> copy = baked->duplicate();
+		CHECK(copy->is_made_for(source));
+		CHECK(copy->get_packed_data().paint == baked->get_packed_data().paint);
+		CHECK(copy->get_bake_settings() == baked->get_bake_settings());
 	}
 
 	SUBCASE("Splats are only split where the light changes") {
 		light->set_position(Vector3(5, 50, 0));
-		Ref<GaussianSplatData> painted = baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
+		Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
 		CHECK(baker.get_light_count() == 1);
 		CHECK(baker.get_split_count() == 0);
 
+		const GaussianSplatData::PackedData source_data = source->get_packed_data();
 		light->set_position(Vector3(5, 0.2, 0));
 		light->set_param(Light3D::PARAM_RANGE, 0.5);
 		GaussianSplatLightBaker other_baker;
-		painted = other_baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
+		baked = other_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
 		CHECK(other_baker.get_split_count() > 0);
 		CHECK(other_baker.get_split_count() <= source->get_splat_count() / 8);
+
+		// The pieces are in the chunk of the splat that they replace, and there are at least three for each.
+		const GaussianSplatBakedLight::PackedData data = baked->get_packed_data();
+		const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(data.paint.ptr());
+		const PackedSplat *pieces = reinterpret_cast<const PackedSplat *>(data.splats.ptr());
+		const PackedSplat *source_splats = reinterpret_cast<const PackedSplat *>(source_data.splats.ptr());
+		const uint32_t piece_count = data.splats.size() / sizeof(PackedSplat);
+		uint32_t replaced_count = 0;
+		for (int i = 0; i < source->get_splat_count(); i++) {
+			replaced_count += (paint[i].tint & RendererGaussianSplatStorage::PAINT_REPLACED_BIT) != 0;
+		}
+		CHECK(replaced_count > 0);
+		CHECK(piece_count == replaced_count + other_baker.get_split_count());
+		const RendererGaussianSplatStorage::BakedLightChunk *chunks = reinterpret_cast<const RendererGaussianSplatStorage::BakedLightChunk *>(data.chunks.ptr());
+		uint32_t next_piece = 0;
+		bool all_found = true;
+		for (uint32_t i = 0; i < data.chunks.size() / sizeof(RendererGaussianSplatStorage::BakedLightChunk); i++) {
+			CHECK(chunks[i].first_splat == next_piece);
+			for (uint32_t j = 0; j < chunks[i].splat_count; j++, next_piece++) {
+				bool found = false;
+				const uint32_t first = chunks[i].chunk * RendererGaussianSplatStorage::CHUNK_SPLATS; // There are no levels of detail.
+				for (uint32_t k = first; k < MIN(first + RendererGaussianSplatStorage::CHUNK_SPLATS, uint32_t(source->get_splat_count())); k++) {
+					const float distance = Vector2(pieces[next_piece].position[0] - source_splats[k].position[0], pieces[next_piece].position[2] - source_splats[k].position[2]).length();
+					found = found || ((paint[k].tint & RendererGaussianSplatStorage::PAINT_REPLACED_BIT) && distance < 0.15f);
+				}
+				all_found = all_found && found;
+			}
+		}
+		CHECK(next_piece == piece_count);
+		CHECK(all_found);
+
+		const Ref<GaussianSplatBakedLight> copy = baked->duplicate();
+		CHECK(copy->get_packed_data().splats == data.splats);
+		CHECK(copy->get_packed_data().chunks == data.chunks);
 	}
 
 	SUBCASE("Reflected light") {
 		// Only the floor is lit, and lights the ceiling.
 		const Ref<GaussianSplatData> room = create_squares({ Plane(0, 0, 0, 1.5), Plane(0, 1.8, 0, 1.5) });
+		splats->set_splats(room);
 		light->set_position(Vector3(5, 0.3, 0));
 		light->set_param(Light3D::PARAM_RANGE, 0.8);
 		light->set_param(Light3D::PARAM_ENERGY, 30.0);
-		Ref<GaussianSplatData> painted = baker.paint(splats, room, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
+		Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
 		const Vector3 ceiling(0, 1.8, 0);
-		CHECK(get_painted_light(painted, ceiling).x == doctest::Approx(1.0).epsilon(0.02));
+		CHECK(get_light(baked, room, ceiling).x == doctest::Approx(1.0).epsilon(0.02));
 
 		splats->set_bake_bounces(1);
 		GaussianSplatLightBaker bounce_baker;
-		painted = bounce_baker.paint(splats, room, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(get_painted_light(painted, ceiling).x > 1.1);
-		CHECK(get_painted_light(painted, ceiling).y == doctest::Approx(1.0).epsilon(0.02));
+		baked = bounce_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, room, ceiling).x > 1.1);
+		CHECK(get_light(baked, room, ceiling).y == doctest::Approx(1.0).epsilon(0.02));
 
 		// Without the captured light, only what was reflected is left.
 		splats->set_captured_light_energy(0.0);
@@ -387,18 +408,18 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 		for (int bounces = 1; bounces < 4; bounces++) {
 			splats->set_bake_bounces(bounces);
 			GaussianSplatLightBaker other_baker;
-			painted = other_baker.paint(splats, room, root, nullptr, nullptr, error);
-			REQUIRE(painted.is_valid());
-			const float result = get_painted_light(painted, ceiling).x;
+			baked = other_baker.bake(splats, root, nullptr, nullptr, error);
+			REQUIRE(baked.is_valid());
+			const float result = get_light(baked, room, ceiling).x;
 			CHECK(result > previous);
 			previous = result;
 
 			// Only a small part of the floor is lit, but the light on the ceiling is still smooth.
 			float largest_difference = 0.0f;
 			for (int i = -5; i <= 5; i++) {
-				const float light_before = get_painted_light(painted, Vector3((i - 1) * 0.1, 1.8, 0)).x;
-				const float light_here = get_painted_light(painted, Vector3(i * 0.1, 1.8, 0)).x;
-				const float light_after = get_painted_light(painted, Vector3((i + 1) * 0.1, 1.8, 0)).x;
+				const float light_before = get_light(baked, room, Vector3((i - 1) * 0.1, 1.8, 0)).x;
+				const float light_here = get_light(baked, room, Vector3(i * 0.1, 1.8, 0)).x;
+				const float light_after = get_light(baked, room, Vector3((i + 1) * 0.1, 1.8, 0)).x;
 				largest_difference = MAX(largest_difference, Math::abs(light_here * 2.0f / (light_before + light_after) - 1.0f));
 			}
 			CHECK(largest_difference < 0.1);
@@ -427,40 +448,42 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 
 		light->set_position(Vector3(5, 0, 0) + normal * 2.0);
 		GaussianSplatLightBaker small_baker;
-		Ref<GaussianSplatData> painted = small_baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
+		Ref<GaussianSplatBakedLight> baked = small_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
 		// The mesh is too small, so the direction of the light doesn't matter.
-		Vector3 painted_normal;
-		CHECK(get_painted_light(painted, Vector3(1, 0, 0), &painted_normal).x > 1.0 + 3.0 / 2.5);
-		CHECK(painted_normal == Vector3());
+		Vector3 baked_normal;
+		CHECK(get_light(baked, source, Vector3(1, 0, 0), &baked_normal).x > 1.0 + 3.0 / 2.5);
+		CHECK(baked_normal == Vector3());
 
 		set_quad(Vector3(0, 0, 5));
-		painted = baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(get_painted_light(painted, Vector3(), &painted_normal).x == doctest::Approx(1.0 + 3.0 / 2.0).epsilon(0.03));
-		CHECK(transform.basis.xform(painted_normal).normalized().dot(normal) > 0.9999);
+		baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, source, Vector3(), &baked_normal).x == doctest::Approx(1.0 + 3.0 / 2.0).epsilon(0.03));
+		CHECK(transform.basis.xform(baked_normal).normalized().dot(normal) > 0.9999);
 		// Points of the surface that are further away are also facing it less.
 		const float distance = transform.basis.xform(Vector3(1, 0, 0)).length();
 		const float light_distance = Math::sqrt(distance * distance + 4.0f);
-		CHECK(get_painted_light(painted, Vector3(1, 0, 0)).x == doctest::Approx(1.0 + 3.0 / light_distance * 2.0 / light_distance).epsilon(0.03));
+		CHECK(get_light(baked, source, Vector3(1, 0, 0)).x == doctest::Approx(1.0 + 3.0 / light_distance * 2.0 / light_distance).epsilon(0.03));
 
 		light->set_position(Vector3(5, 0, 0) - normal * 2.0);
 		GaussianSplatLightBaker back_baker;
-		painted = back_baker.paint(splats, source, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(get_painted_light(painted, Vector3()).x == doctest::Approx(1.0).epsilon(0.02));
+		baked = back_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, source, Vector3()).x == doctest::Approx(1.0).epsilon(0.02));
 	}
 
 	SUBCASE("Shadows") {
 		light->set_shadow(true);
 		splats->set_bake_splat_shadows(true);
 		const Ref<GaussianSplatData> squares = create_squares({ Plane(0, 0, 0, 1.5), Plane(0, 1, 0, 0.2) });
-		Ref<GaussianSplatData> painted = baker.paint(splats, squares, root, nullptr, nullptr, error);
-		REQUIRE(painted.is_valid());
-		CHECK(get_painted_light(painted, Vector3()).x < 1.05);
-		CHECK(get_painted_light(painted, Vector3(1, 0, 0)).x > 2.0);
+		splats->set_splats(squares);
+		Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, squares, Vector3()).x < 1.05);
+		CHECK(get_light(baked, squares, Vector3(1, 0, 0)).x > 2.0);
 
 		if (StaticRaycaster::create().is_valid()) {
+			splats->set_splats(source);
 			splats->set_bake_splat_shadows(false);
 			Ref<BoxMesh> mesh;
 			mesh.instantiate();
@@ -469,17 +492,17 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 			mesh_instance->set_mesh(mesh);
 			add_child(mesh_instance, Vector3(5, 1, 0)); // Between the light and the center.
 			GaussianSplatLightBaker mesh_baker;
-			painted = mesh_baker.paint(splats, source, root, nullptr, nullptr, error);
-			REQUIRE(painted.is_valid());
-			CHECK(get_painted_light(painted, Vector3()).x == doctest::Approx(1.0).epsilon(0.02));
-			CHECK(get_painted_light(painted, Vector3(1, 0, 0)).x > 2.0);
+			baked = mesh_baker.bake(splats, root, nullptr, nullptr, error);
+			REQUIRE(baked.is_valid());
+			CHECK(get_light(baked, source, Vector3()).x == doctest::Approx(1.0).epsilon(0.02));
+			CHECK(get_light(baked, source, Vector3(1, 0, 0)).x > 2.0);
 
 			// Moving objects don't leave shadows behind.
 			mesh_instance->set_gi_mode(GeometryInstance3D::GI_MODE_DYNAMIC);
 			GaussianSplatLightBaker dynamic_baker;
-			painted = dynamic_baker.paint(splats, source, root, nullptr, nullptr, error);
-			REQUIRE(painted.is_valid());
-			CHECK(get_painted_light(painted, Vector3()).x > 2.0);
+			baked = dynamic_baker.bake(splats, root, nullptr, nullptr, error);
+			REQUIRE(baked.is_valid());
+			CHECK(get_light(baked, source, Vector3()).x > 2.0);
 		}
 	}
 

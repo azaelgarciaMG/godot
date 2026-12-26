@@ -113,6 +113,9 @@ bool Utilities::free(RID p_rid) {
 	} else if (RendererRD::GaussianSplatStorage::get_singleton()->owns_gaussian_splat(p_rid)) {
 		RendererRD::GaussianSplatStorage::get_singleton()->gaussian_splat_free(p_rid);
 		return true;
+	} else if (RendererRD::GaussianSplatStorage::get_singleton()->owns_baked_light(p_rid)) {
+		RendererRD::GaussianSplatStorage::get_singleton()->gaussian_splat_baked_light_free(p_rid);
+		return true;
 	} else if (owns_visibility_notifier(p_rid)) {
 		visibility_notifier_free(p_rid);
 		return true;

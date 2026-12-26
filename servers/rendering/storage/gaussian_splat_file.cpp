@@ -31,7 +31,6 @@
 #include "gaussian_splat_file.h"
 
 #include "core/io/file_access_pack.h"
-#include "core/io/marshalls.h"
 #include "core/templates/hashfuncs.h"
 
 Ref<FileAccess> GaussianSplatFile::_open(const String &p_path, Header &r_header, Error &r_error) {
@@ -48,20 +47,18 @@ Ref<FileAccess> GaussianSplatFile::_open(const String &p_path, Header &r_header,
 }
 
 uint64_t GaussianSplatFile::_get_data_offset(const Header &p_header) {
-	const uint64_t end = sizeof(Header) + uint64_t(p_header.bake_settings_size) + uint64_t(p_header.chunk_count) * sizeof(Chunk);
+	const uint64_t end = sizeof(Header) + uint64_t(p_header.settings_size) + uint64_t(p_header.chunk_count) * sizeof(Chunk);
 	return Math::division_round_up(end, uint64_t(DATA_ALIGNMENT)) * DATA_ALIGNMENT;
 }
 
-Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint, ResourceUID::ID p_uid) {
+Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, ResourceUID::ID p_uid) {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
-	using PackedPaint = RendererGaussianSplatStorage::PackedPaint;
 
 	ERR_FAIL_COND_V(p_info.sh_degree < 0 || p_info.sh_degree > RendererGaussianSplatStorage::MAX_SH_DEGREE, ERR_INVALID_PARAMETER);
 	const uint32_t sh_stride = RendererGaussianSplatStorage::get_sh_stride(p_info.sh_degree);
 	const uint32_t count = p_splats.size() / sizeof(PackedSplat);
 	ERR_FAIL_COND_V(uint64_t(p_splats.size()) != uint64_t(count) * sizeof(PackedSplat), ERR_INVALID_DATA);
 	ERR_FAIL_COND_V(uint64_t(p_sh.size()) != uint64_t(count) * sh_stride, ERR_INVALID_DATA);
-	ERR_FAIL_COND_V(!p_paint.is_empty() && uint64_t(p_paint.size()) != uint64_t(count) * sizeof(PackedPaint), ERR_INVALID_DATA);
 	ERR_FAIL_COND_V(p_chunks.size() % sizeof(Chunk) != 0, ERR_INVALID_DATA);
 
 	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(p_splats.ptr());
@@ -89,30 +86,11 @@ Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Ve
 		header.aabb_position[i] = p_info.aabb.position[i];
 		header.aabb_size[i] = p_info.aabb.size[i];
 	}
-	const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(p_paint.ptr());
-	if (!p_paint.is_empty()) {
-		header.flags |= FLAG_PAINT;
-		for (uint32_t i = 0; i < count; i++) {
-			if (paint[i].normal != 0) {
-				header.flags |= FLAG_PAINT_NORMALS;
-				break;
-			}
-		}
-	}
 
-	int settings_size = 0;
-	Error err = encode_variant(p_info.bake_settings, nullptr, settings_size);
-	ERR_FAIL_COND_V(err != OK, err);
-	LocalVector<uint8_t> settings;
-	settings.resize(settings_size);
-	err = encode_variant(p_info.bake_settings, settings.ptr(), settings_size);
-	ERR_FAIL_COND_V(err != OK, err);
-	header.bake_settings_size = settings_size;
-
+	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
 	ERR_FAIL_COND_V_MSG(file.is_null(), err, vformat("Cannot save file \"%s\".", p_path));
 	file->store_buffer(reinterpret_cast<const uint8_t *>(&header), sizeof(Header));
-	file->store_buffer(settings.ptr(), settings.size());
 	file->store_buffer(reinterpret_cast<const uint8_t *>(chunks.ptr()), uint64_t(chunks.size()) * sizeof(Chunk));
 	while (file->get_position() < _get_data_offset(header)) {
 		file->store_8(0);
@@ -128,9 +106,6 @@ Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Ve
 	for (const Chunk &chunk : chunks) {
 		store(reinterpret_cast<const uint8_t *>(splats + chunk.first_splat), chunk.splat_count * sizeof(PackedSplat));
 		store(p_sh.ptr() + uint64_t(chunk.first_splat) * sh_stride, chunk.splat_count * sh_stride);
-		if (paint) {
-			store(reinterpret_cast<const uint8_t *>(paint + chunk.first_splat), chunk.splat_count * sizeof(PackedPaint));
-		}
 	}
 
 	// Now it's complete.
@@ -147,28 +122,20 @@ Error GaussianSplatFile::_load(const String &p_path) {
 	Ref<FileAccess> file = _open(p_path, header, err);
 	ERR_FAIL_COND_V_MSG(file.is_null(), err, vformat("Cannot open \"%s\" as Gaussian splats. It may have been made with another version of the engine.", p_path));
 	ERR_FAIL_COND_V_MSG(header.content_hash == 0 || header.sh_degree > uint32_t(RendererGaussianSplatStorage::MAX_SH_DEGREE) || header.splat_count > header.packed_splat_count, ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt.", p_path));
+	ERR_FAIL_COND_V_MSG(header.flags != 0, ERR_FILE_UNRECOGNIZED, vformat("The Gaussian splats in \"%s\" have baked light in their colors, which isn't supported anymore. Use the original ones, and bake the light again.", p_path));
 
 	path = p_path;
 	content_hash = header.content_hash;
 	info.splat_count = header.splat_count;
 	info.packed_splat_count = header.packed_splat_count;
 	info.sh_degree = header.sh_degree;
-	info.has_paint = header.flags & FLAG_PAINT;
-	info.paint_has_normals = header.flags & FLAG_PAINT_NORMALS;
 	info.aabb.position = Vector3(header.aabb_position[0], header.aabb_position[1], header.aabb_position[2]);
 	info.aabb.size = Vector3(header.aabb_size[0], header.aabb_size[1], header.aabb_size[2]);
-	splat_size = sizeof(RendererGaussianSplatStorage::PackedSplat) + get_sh_stride() + (info.has_paint ? sizeof(RendererGaussianSplatStorage::PackedPaint) : 0);
+	splat_size = sizeof(RendererGaussianSplatStorage::PackedSplat) + get_sh_stride();
 	data_offset = _get_data_offset(header);
 	ERR_FAIL_COND_V_MSG(file->get_length() < data_offset + uint64_t(header.packed_splat_count) * splat_size, ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt, as it's too small.", p_path));
 
-	LocalVector<uint8_t> settings;
-	settings.resize(header.bake_settings_size);
-	file->get_buffer(settings.ptr(), settings.size());
-	Variant bake_settings;
-	err = decode_variant(bake_settings, settings.ptr(), settings.size());
-	ERR_FAIL_COND_V_MSG(err != OK || bake_settings.get_type() != Variant::DICTIONARY, ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt.", p_path));
-	info.bake_settings = bake_settings;
-
+	file->seek(sizeof(Header) + uint64_t(header.settings_size));
 	chunks.resize(header.chunk_count);
 	const uint64_t chunks_size = uint64_t(chunks.size()) * sizeof(Chunk);
 	ERR_FAIL_COND_V(file->get_buffer(reinterpret_cast<uint8_t *>(chunks.ptr()), chunks_size) != chunks_size, ERR_FILE_CORRUPT);
@@ -257,16 +224,13 @@ bool GaussianSplatFile::is_replaced() const {
 	return packed_file.is_null() && (_open(path, header, err).is_null() || header.content_hash != content_hash);
 }
 
-Error GaussianSplatFile::read_all(Vector<uint8_t> &r_splats, Vector<uint8_t> &r_sh, Vector<uint8_t> &r_chunks, Vector<uint8_t> &r_paint) {
+Error GaussianSplatFile::read_all(Vector<uint8_t> &r_splats, Vector<uint8_t> &r_sh, Vector<uint8_t> &r_chunks) {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
-	using PackedPaint = RendererGaussianSplatStorage::PackedPaint;
 
 	const uint32_t sh_stride = get_sh_stride();
 	Error err = r_splats.resize(uint64_t(info.packed_splat_count) * sizeof(PackedSplat));
 	ERR_FAIL_COND_V(err != OK, err);
 	err = r_sh.resize(uint64_t(info.packed_splat_count) * sh_stride);
-	ERR_FAIL_COND_V(err != OK, err);
-	err = r_paint.resize(info.has_paint ? uint64_t(info.packed_splat_count) * sizeof(PackedPaint) : 0);
 	ERR_FAIL_COND_V(err != OK, err);
 	err = r_chunks.resize(uint64_t(chunks.size()) * sizeof(Chunk));
 	ERR_FAIL_COND_V(err != OK, err);
@@ -277,7 +241,6 @@ Error GaussianSplatFile::read_all(Vector<uint8_t> &r_splats, Vector<uint8_t> &r_
 
 	uint8_t *splats_write = r_splats.ptrw();
 	uint8_t *sh_write = r_sh.ptrw();
-	uint8_t *paint_write = r_paint.ptrw();
 	constexpr uint32_t CHUNKS_PER_READ = 256;
 	LocalVector<uint8_t> data;
 	for (uint32_t first = 0; first < chunks.size(); first += CHUNKS_PER_READ) {
@@ -296,10 +259,6 @@ Error GaussianSplatFile::read_all(Vector<uint8_t> &r_splats, Vector<uint8_t> &r_
 			if (sh_stride > 0) {
 				memcpy(sh_write + first_splat * sh_stride, read, splat_count * sh_stride);
 				read += splat_count * sh_stride;
-			}
-			if (info.has_paint) {
-				memcpy(paint_write + first_splat * sizeof(PackedPaint), read, splat_count * sizeof(PackedPaint));
-				read += splat_count * sizeof(PackedPaint);
 			}
 		}
 	}

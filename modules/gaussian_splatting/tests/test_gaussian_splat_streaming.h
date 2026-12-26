@@ -45,25 +45,25 @@ namespace TestGaussianSplatStreaming {
 
 using Storage = RendererGaussianSplatStorage;
 using PackedSplat = Storage::PackedSplat;
-using PackedPaint = Storage::PackedPaint;
 using Chunk = Storage::Chunk;
 
 static constexpr int SH_DEGREE = 1;
 
+// Of the header of the file.
+static constexpr int FLAGS_OFFSET = 20;
+static constexpr int HEADER_SIZE = 72;
+
 // A flat square of 10 m, with levels of detail.
-static GaussianSplatData::PackedData create_splats(uint32_t p_count, bool p_paint, AABB &r_aabb) {
+static GaussianSplatData::PackedData create_splats(uint32_t p_count, AABB &r_aabb) {
 	Ref<RandomNumberGenerator> random;
 	random.instantiate();
 	random->set_seed(1);
 	const uint32_t sh_stride = Storage::get_sh_stride(SH_DEGREE);
 	Vector<uint8_t> splats;
 	Vector<uint8_t> sh;
-	Vector<uint8_t> paint;
 	splats.resize(p_count * sizeof(PackedSplat));
 	sh.resize(p_count * sh_stride);
-	paint.resize(p_paint ? p_count * sizeof(PackedPaint) : 0);
 	PackedSplat *splats_write = reinterpret_cast<PackedSplat *>(splats.ptrw());
-	PackedPaint *paint_write = reinterpret_cast<PackedPaint *>(paint.ptrw());
 	for (uint32_t i = 0; i < p_count; i++) {
 		PackedSplat splat = {};
 		splat.position[0] = random->randf_range(-5.0, 5.0);
@@ -77,15 +77,12 @@ static GaussianSplatData::PackedData create_splats(uint32_t p_count, bool p_pain
 		splat.sh_scale = Math::make_half_float(1.0f);
 		splats_write[i] = splat;
 		memset(sh.ptrw() + i * sh_stride, i % 200, sh_stride);
-		if (p_paint) {
-			paint_write[i] = { Storage::pack_tint(Vector3(1, 1, 1) * random->randf()), Storage::pack_normal(Vector3(0, 1, 0)) };
-		}
 	}
 
 	GaussianSplatLOD lod;
-	REQUIRE(lod.build(splats, sh, SH_DEGREE, paint) == OK);
+	REQUIRE(lod.build(splats, sh, SH_DEGREE) == OK);
 	r_aabb = lod.get_aabb();
-	return { lod.get_splats(), lod.get_sh(), lod.get_chunks(), lod.get_paint() };
+	return { lod.get_splats(), lod.get_sh(), lod.get_chunks() };
 }
 
 static Ref<GaussianSplatFile> create_file(const String &p_path, uint32_t p_count, const GaussianSplatData::PackedData &p_data, const AABB &p_aabb) {
@@ -93,7 +90,7 @@ static Ref<GaussianSplatFile> create_file(const String &p_path, uint32_t p_count
 	info.splat_count = p_count;
 	info.sh_degree = SH_DEGREE;
 	info.aabb = p_aabb;
-	REQUIRE(GaussianSplatFile::save(p_path, info, p_data.splats, p_data.sh, p_data.chunks, p_data.paint) == OK);
+	REQUIRE(GaussianSplatFile::save(p_path, info, p_data.splats, p_data.sh, p_data.chunks) == OK);
 	const Ref<GaussianSplatFile> file = GaussianSplatFile::open(p_path);
 	REQUIRE(file.is_valid());
 	return file;
@@ -102,71 +99,58 @@ static Ref<GaussianSplatFile> create_file(const String &p_path, uint32_t p_count
 TEST_CASE("[GaussianSplatting] Read splats from a file in parts") {
 	const String path = TestUtils::get_temp_path("parts.gsplat");
 	constexpr uint32_t COUNT = 256 * 11 + 7;
-	for (const bool use_paint : { false, true }) {
-		AABB aabb;
-		const GaussianSplatData::PackedData data = create_splats(COUNT, use_paint, aabb);
-		const Ref<GaussianSplatFile> file = create_file(path, COUNT, data, aabb);
-		CHECK(file->get_info().splat_count == COUNT);
-		CHECK(file->get_info().packed_splat_count == data.splats.size() / sizeof(PackedSplat));
-		CHECK(file->get_info().has_paint == use_paint);
-		CHECK(file->get_info().paint_has_normals == use_paint);
-		CHECK(file->get_info().aabb.is_equal_approx(aabb));
+	AABB aabb;
+	const GaussianSplatData::PackedData data = create_splats(COUNT, aabb);
+	const Ref<GaussianSplatFile> file = create_file(path, COUNT, data, aabb);
+	CHECK(file->get_info().splat_count == COUNT);
+	CHECK(file->get_info().packed_splat_count == data.splats.size() / sizeof(PackedSplat));
+	CHECK(file->get_info().aabb.is_equal_approx(aabb));
 
-		GaussianSplatData::PackedData all;
-		REQUIRE(file->read_all(all.splats, all.sh, all.chunks, all.paint) == OK);
-		CHECK(all.splats == data.splats);
-		CHECK(all.sh == data.sh);
-		CHECK(all.chunks == data.chunks);
-		CHECK(all.paint == data.paint);
+	GaussianSplatData::PackedData all;
+	REQUIRE(file->read_all(all.splats, all.sh, all.chunks) == OK);
+	CHECK(all.splats == data.splats);
+	CHECK(all.sh == data.sh);
+	CHECK(all.chunks == data.chunks);
 
-		// Everything of each chunk is together.
-		const LocalVector<Chunk> &chunks = file->get_chunks();
-		const uint32_t sh_stride = file->get_sh_stride();
-		LocalVector<uint8_t> read;
-		read.resize(file->get_chunks_size(3, 2));
-		REQUIRE(file->read_chunks(3, 2, read.ptr()) == OK);
-		const uint8_t *second = read.ptr() + file->get_chunks_size(3, 1);
-		CHECK(memcmp(second, data.splats.ptr() + chunks[4].first_splat * sizeof(PackedSplat), chunks[4].splat_count * sizeof(PackedSplat)) == 0);
-		second += chunks[4].splat_count * sizeof(PackedSplat);
-		CHECK(memcmp(second, data.sh.ptr() + chunks[4].first_splat * sh_stride, chunks[4].splat_count * sh_stride) == 0);
-		second += chunks[4].splat_count * sh_stride;
-		if (use_paint) {
-			CHECK(memcmp(second, data.paint.ptr() + chunks[4].first_splat * sizeof(PackedPaint), chunks[4].splat_count * sizeof(PackedPaint)) == 0);
-		}
+	// Everything of each chunk is together.
+	const LocalVector<Chunk> &chunks = file->get_chunks();
+	const uint32_t sh_stride = file->get_sh_stride();
+	LocalVector<uint8_t> read;
+	read.resize(file->get_chunks_size(3, 2));
+	REQUIRE(file->read_chunks(3, 2, read.ptr()) == OK);
+	const uint8_t *second = read.ptr() + file->get_chunks_size(3, 1);
+	CHECK(memcmp(second, data.splats.ptr() + chunks[4].first_splat * sizeof(PackedSplat), chunks[4].splat_count * sizeof(PackedSplat)) == 0);
+	second += chunks[4].splat_count * sizeof(PackedSplat);
+	CHECK(memcmp(second, data.sh.ptr() + chunks[4].first_splat * sh_stride, chunks[4].splat_count * sh_stride) == 0);
 
-		// Only the root is always there.
-		REQUIRE(file->preload(0) == OK);
-		CHECK(file->get_first_preloaded_chunk() == chunks.size() - 1);
-		CHECK(file->get_preloaded_data().size() == file->get_chunks_size(chunks.size() - 1, 1));
-		REQUIRE(file->preload(UINT32_MAX) == OK);
-		CHECK(file->get_first_preloaded_chunk() == 0);
+	// Only the root is always there.
+	REQUIRE(file->preload(0) == OK);
+	CHECK(file->get_first_preloaded_chunk() == chunks.size() - 1);
+	CHECK(file->get_preloaded_data().size() == file->get_chunks_size(chunks.size() - 1, 1));
+	REQUIRE(file->preload(UINT32_MAX) == OK);
+	CHECK(file->get_first_preloaded_chunk() == 0);
 
-		// The splats don't depend on the UID, but on which file it was opened from.
-		REQUIRE(GaussianSplatFile::set_uid(path, 1234) == OK);
-		CHECK(GaussianSplatFile::get_uid(path) == 1234);
-		CHECK_FALSE(file->is_replaced());
-		CHECK(file->read_chunks(0, 1, read.ptr()) == OK);
-		AABB other_aabb;
-		create_file(path, 300, create_splats(300, use_paint, other_aabb), other_aabb);
-		CHECK(file->is_replaced());
-		CHECK(file->read_chunks(0, 1, read.ptr()) != OK);
-	}
+	// The splats don't depend on the UID, but on which file it was opened from.
+	REQUIRE(GaussianSplatFile::set_uid(path, 1234) == OK);
+	CHECK(GaussianSplatFile::get_uid(path) == 1234);
+	CHECK_FALSE(file->is_replaced());
+	CHECK(file->read_chunks(0, 1, read.ptr()) == OK);
+	AABB other_aabb;
+	create_file(path, 300, create_splats(300, other_aabb), other_aabb);
+	CHECK(file->is_replaced());
+	CHECK(file->read_chunks(0, 1, read.ptr()) != OK);
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Save and load splats as a resource") {
 	const String path = TestUtils::get_temp_path("resource.gsplat");
 	constexpr uint32_t COUNT = 1500;
 	AABB aabb;
-	const GaussianSplatData::PackedData data = create_splats(COUNT, true, aabb);
+	const GaussianSplatData::PackedData data = create_splats(COUNT, aabb);
 	Ref<GaussianSplatData> splats;
 	splats.instantiate();
-	Dictionary settings;
-	settings["source_path"] = "res://source.ply";
-	settings["bounces"] = 3;
 
-	SUBCASE("With levels of detail and baked light") {
-		REQUIRE(splats->set_packed_data(COUNT, SH_DEGREE, data.splats, data.sh, aabb, data.chunks, data.paint) == OK);
-		splats->set_bake_settings(settings);
+	SUBCASE("With levels of detail") {
+		REQUIRE(splats->set_packed_data(COUNT, SH_DEGREE, data.splats, data.sh, aabb, data.chunks) == OK);
 	}
 	SUBCASE("With only the splats") {
 		REQUIRE(splats->set_packed_data(COUNT, SH_DEGREE, data.splats.slice(0, COUNT * sizeof(PackedSplat)), data.sh.slice(0, COUNT * Storage::get_sh_stride(SH_DEGREE)), aabb) == OK);
@@ -180,30 +164,27 @@ TEST_CASE("[SceneTree][GaussianSplatting] Save and load splats as a resource") {
 	CHECK(loaded->get_splat_count() == splats->get_splat_count());
 	CHECK(loaded->get_sh_degree() == splats->get_sh_degree());
 	CHECK(loaded->get_aabb().is_equal_approx(splats->get_aabb()));
-	CHECK(loaded->has_baked_light() == splats->has_baked_light());
-	CHECK(loaded->get_bake_settings() == splats->get_bake_settings());
 	CHECK(loaded->get_packed_size() == splats->get_packed_size());
 	const GaussianSplatData::PackedData loaded_data = loaded->get_packed_data();
 	CHECK(loaded_data.splats == splats->get_packed_data().splats);
 	CHECK(loaded_data.sh == splats->get_packed_data().sh);
-	CHECK(loaded_data.paint == splats->get_packed_data().paint);
 
 	// Replace the file while it's used.
 	REQUIRE(ResourceSaver::save(loaded, path) == OK);
 	const Ref<GaussianSplatData> again = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
 	REQUIRE(again.is_valid());
 	CHECK(again->get_packed_data().splats == loaded_data.splats);
+	CHECK(again->get_content_hash() == loaded->get_content_hash());
 
 	// It can also be part of another file.
 	const Ref<GaussianSplatData> copy = loaded->duplicate();
 	CHECK(copy->get_packed_data().splats == loaded_data.splats);
-	CHECK(copy->get_bake_settings() == splats->get_bake_settings());
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Reject invalid splat files") {
 	const String path = TestUtils::get_temp_path("invalid.gsplat");
 	AABB aabb;
-	const GaussianSplatData::PackedData data = create_splats(1000, false, aabb);
+	const GaussianSplatData::PackedData data = create_splats(1000, aabb);
 	create_file(path, 1000, data, aabb);
 	const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
 	const auto store = [&](const Vector<uint8_t> &p_bytes) {
@@ -221,10 +202,14 @@ TEST_CASE("[SceneTree][GaussianSplatting] Reject invalid splat files") {
 	store(changed);
 	CHECK(GaussianSplatFile::open(path).is_null());
 	CHECK(GaussianSplatFile::get_uid(path) == ResourceUID::INVALID_ID);
-	// The parent of the first chunk, behind the header and the empty settings.
+	// Light in the colors of the splats.
 	changed = bytes;
-	const uint32_t settings_size = decode_uint32(bytes.ptr() + 40);
-	encode_uint32(0, changed.ptrw() + 72 + settings_size + offsetof(Chunk, parent));
+	encode_uint32(1, changed.ptrw() + FLAGS_OFFSET);
+	store(changed);
+	CHECK(GaussianSplatFile::open(path).is_null());
+	// The parent of the first chunk.
+	changed = bytes;
+	encode_uint32(0, changed.ptrw() + HEADER_SIZE + offsetof(Chunk, parent));
 	store(changed);
 	CHECK(GaussianSplatFile::open(path).is_null());
 	ERR_PRINT_ON;
@@ -309,7 +294,7 @@ TEST_CASE("[GaussianSplatting] Stream splats") {
 	constexpr uint32_t COUNT = 256 * 90 + 7;
 	constexpr float MAX_ERROR = 1.0f / 1080.0f;
 	AABB aabb;
-	const GaussianSplatData::PackedData data = create_splats(COUNT, false, aabb);
+	const GaussianSplatData::PackedData data = create_splats(COUNT, aabb);
 	Pool pool;
 	pool.stream.instantiate();
 	pool.stream->setup(create_file(path, COUNT, data, aabb));

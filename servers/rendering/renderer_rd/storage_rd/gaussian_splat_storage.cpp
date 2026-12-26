@@ -64,23 +64,17 @@ void GaussianSplatStorage::_clear_data(GaussianSplat *p_gaussian_splat) {
 		RD::get_singleton()->free_rid(p_gaussian_splat->sh_buffer);
 		p_gaussian_splat->sh_buffer = RID();
 	}
-	if (p_gaussian_splat->paint_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(p_gaussian_splat->paint_buffer);
-		p_gaussian_splat->paint_buffer = RID();
-	}
 	if (p_gaussian_splat->stream.is_valid()) {
 		_remove_stream(p_gaussian_splat->stream);
 		p_gaussian_splat->stream.unref();
 	}
 	p_gaussian_splat->count = 0;
 	p_gaussian_splat->sh_degree = 0;
-	p_gaussian_splat->has_paint = false;
-	p_gaussian_splat->paint_has_normals = false;
 	p_gaussian_splat->aabb = AABB();
 	p_gaussian_splat->chunks.clear();
 }
 
-void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) {
+void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {
 	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
 	ERR_FAIL_NULL(gaussian_splat);
 	ERR_FAIL_COND(p_count < 0);
@@ -92,7 +86,6 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 	ERR_FAIL_COND_MSG(uint64_t(p_sh.size()) != sh_size, vformat("Expected %d bytes of spherical harmonics data, got %d.", sh_size, p_sh.size()));
 	ERR_FAIL_COND_MSG(splats_size > UINT32_MAX || sh_size > UINT32_MAX, "Too many Gaussian splats for a single resource.");
 	ERR_FAIL_COND(p_chunks.size() % sizeof(Chunk) != 0);
-	ERR_FAIL_COND(!p_paint.is_empty() && uint64_t(p_paint.size()) != uint64_t(p_count) * sizeof(PackedPaint));
 	LocalVector<Chunk> chunks;
 	if (p_chunks.is_empty()) {
 		chunks = create_chunks(reinterpret_cast<const PackedSplat *>(p_splats.ptr()), p_count);
@@ -112,17 +105,9 @@ void GaussianSplatStorage::gaussian_splat_set_data(RID p_gaussian_splat, int p_c
 		gaussian_splat->splat_buffer = RD::get_singleton()->storage_buffer_create(splats_size, p_splats);
 		// Without view-dependent colors there is no data, but the shader still needs a buffer.
 		gaussian_splat->sh_buffer = RD::get_singleton()->storage_buffer_create(MAX(sh_size, uint64_t(sizeof(uint32_t))), p_sh);
-		if (!p_paint.is_empty()) {
-			gaussian_splat->paint_buffer = RD::get_singleton()->storage_buffer_create(p_paint.size(), p_paint);
-		}
-		if (gaussian_splat->splat_buffer.is_null() || gaussian_splat->sh_buffer.is_null() || (!p_paint.is_empty() && gaussian_splat->paint_buffer.is_null())) {
+		if (gaussian_splat->splat_buffer.is_null() || gaussian_splat->sh_buffer.is_null()) {
 			_clear_data(gaussian_splat);
 			ERR_FAIL_MSG("Unable to allocate video memory for Gaussian splats.");
-		}
-		gaussian_splat->has_paint = !p_paint.is_empty();
-		const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(p_paint.ptr());
-		for (uint32_t i = 0; i < p_paint.size() / sizeof(PackedPaint) && !gaussian_splat->paint_has_normals; i++) {
-			gaussian_splat->paint_has_normals = paint[i].normal != 0;
 		}
 		gaussian_splat->count = p_count;
 		gaussian_splat->sh_degree = p_sh_degree;
@@ -143,8 +128,6 @@ void GaussianSplatStorage::gaussian_splat_set_file(RID p_gaussian_splat, const R
 	if (info.packed_splat_count > 0) {
 		gaussian_splat->count = info.packed_splat_count;
 		gaussian_splat->sh_degree = info.sh_degree;
-		gaussian_splat->has_paint = info.has_paint;
-		gaussian_splat->paint_has_normals = info.paint_has_normals;
 		gaussian_splat->aabb = info.aabb;
 		gaussian_splat->stream.instantiate();
 		gaussian_splat->stream->setup(p_file);
@@ -166,6 +149,84 @@ Dependency *GaussianSplatStorage::gaussian_splat_get_dependency(RID p_gaussian_s
 	GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_gaussian_splat);
 	ERR_FAIL_NULL_V(gaussian_splat, nullptr);
 	return &gaussian_splat->dependency;
+}
+
+RID GaussianSplatStorage::gaussian_splat_baked_light_allocate() {
+	return baked_light_owner.allocate_rid();
+}
+
+void GaussianSplatStorage::gaussian_splat_baked_light_initialize(RID p_rid) {
+	baked_light_owner.initialize_rid(p_rid, BakedLight());
+}
+
+void GaussianSplatStorage::gaussian_splat_baked_light_free(RID p_rid) {
+	BakedLight *baked_light = baked_light_owner.get_or_null(p_rid);
+	ERR_FAIL_NULL(baked_light);
+	_clear_baked_light(baked_light);
+	baked_light_owner.free(p_rid);
+}
+
+void GaussianSplatStorage::_clear_baked_light(BakedLight *p_baked_light) {
+	for (const RID &buffer : { p_baked_light->paint_buffer, p_baked_light->splat_buffer, p_baked_light->sh_buffer }) {
+		if (buffer.is_valid()) {
+			RD::get_singleton()->free_rid(buffer);
+		}
+	}
+	*p_baked_light = BakedLight();
+}
+
+void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks) {
+	BakedLight *baked_light = baked_light_owner.get_or_null(p_baked_light);
+	ERR_FAIL_NULL(baked_light);
+	ERR_FAIL_COND(p_count < 0);
+	ERR_FAIL_COND(p_sh_degree < 0 || p_sh_degree > MAX_SH_DEGREE);
+	const uint64_t piece_count = p_splats.size() / sizeof(PackedSplat);
+	ERR_FAIL_COND(p_splats.size() % sizeof(PackedSplat) != 0);
+	ERR_FAIL_COND(uint64_t(p_sh.size()) != piece_count * get_sh_stride(p_sh_degree));
+	const uint64_t paint_size = (uint64_t(p_count) + piece_count) * sizeof(PackedPaint);
+	ERR_FAIL_COND_MSG(uint64_t(p_paint.size()) != paint_size, vformat("Expected %d bytes of paint for baked light, got %d.", paint_size, p_paint.size()));
+	ERR_FAIL_COND(paint_size > UINT32_MAX);
+	ERR_FAIL_COND(p_chunks.size() % sizeof(BakedLightChunk) != 0);
+	LocalVector<BakedLightChunk> chunks;
+	if (!p_chunks.is_empty()) {
+		chunks.resize(p_chunks.size() / sizeof(BakedLightChunk));
+		memcpy(chunks.ptr(), p_chunks.ptr(), p_chunks.size());
+	}
+	for (uint32_t i = 0; i < chunks.size(); i++) {
+		ERR_FAIL_COND(i > 0 && chunks[i].chunk < chunks[i - 1].chunk);
+		ERR_FAIL_COND(chunks[i].splat_count > CHUNK_SPLATS || chunks[i].first_splat > piece_count || chunks[i].splat_count > piece_count - chunks[i].first_splat);
+	}
+
+	_clear_baked_light(baked_light);
+	if (p_count == 0) {
+		return;
+	}
+
+	baked_light->paint_buffer = RD::get_singleton()->storage_buffer_create(p_paint.size(), p_paint);
+	if (piece_count > 0) {
+		baked_light->splat_buffer = RD::get_singleton()->storage_buffer_create(p_splats.size(), p_splats);
+		// Without view-dependent colors there is no data, but the shader still needs a buffer.
+		baked_light->sh_buffer = RD::get_singleton()->storage_buffer_create(MAX(uint32_t(p_sh.size()), uint32_t(sizeof(uint32_t))), p_sh);
+	}
+	if (baked_light->paint_buffer.is_null() || (piece_count > 0 && (baked_light->splat_buffer.is_null() || baked_light->sh_buffer.is_null()))) {
+		_clear_baked_light(baked_light);
+		ERR_FAIL_MSG("Unable to allocate video memory for the baked light of Gaussian splats.");
+	}
+	baked_light->splat_count = p_count;
+	baked_light->sh_degree = p_sh_degree;
+	baked_light->chunks = std::move(chunks);
+	const PackedPaint *paint = reinterpret_cast<const PackedPaint *>(p_paint.ptr());
+	for (uint32_t i = 0; i < p_paint.size() / sizeof(PackedPaint) && !baked_light->has_normals; i++) {
+		baked_light->has_normals = paint[i].normal != 0;
+	}
+}
+
+const GaussianSplatStorage::BakedLight *GaussianSplatStorage::get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat) const {
+	const BakedLight *baked_light = baked_light_owner.get_or_null(p_rid);
+	if (!baked_light || baked_light->splat_count != p_gaussian_splat->count || baked_light->sh_degree != p_gaussian_splat->sh_degree) {
+		return nullptr;
+	}
+	return baked_light;
 }
 
 RID GaussianSplatStorage::gaussian_splat_instance_create(RID p_gaussian_splat) {
@@ -203,6 +264,14 @@ void GaussianSplatStorage::gaussian_splat_instance_set_lod_bias(RID p_instance, 
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 	instance->lod_bias = p_lod_bias;
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->baked_lights[0] = p_baked_light;
+	instance->baked_lights[1] = p_second_baked_light;
+	instance->baked_light_blend = p_blend;
 }
 
 void GaussianSplatStorage::_run_stream_job(void *p_job) {
@@ -264,12 +333,11 @@ void GaussianSplatStorage::_unload_stream_groups(uint32_t p_chunk_count) {
 	}
 }
 
-void GaussianSplatStorage::_upload_stream_chunks(LocalVector<StreamUpload> &p_uploads, uint32_t p_sh_stride, bool p_has_paint) {
+void GaussianSplatStorage::_upload_stream_chunks(LocalVector<StreamUpload> &p_uploads, uint32_t p_sh_stride) {
 	constexpr uint32_t MAX_CHUNKS_AT_ONCE = 1024;
 	p_uploads.sort();
 	LocalVector<uint8_t> splats;
 	LocalVector<uint8_t> sh;
-	LocalVector<uint8_t> paint;
 	const uint32_t sh_slot_size = stream_pool.sh_stride * CHUNK_SPLATS;
 	for (uint32_t first = 0; first < p_uploads.size();) {
 		uint32_t end = first + 1;
@@ -279,18 +347,11 @@ void GaussianSplatStorage::_upload_stream_chunks(LocalVector<StreamUpload> &p_up
 		const uint32_t count = end - first;
 		splats.resize(count * CHUNK_SPLATS * sizeof(PackedSplat));
 		sh.resize(p_sh_stride > 0 ? count * sh_slot_size : 0);
-		paint.resize(p_has_paint ? count * CHUNK_SPLATS * sizeof(PackedPaint) : 0);
 		for (uint32_t i = 0; i < count; i++) {
 			const StreamUpload &upload = p_uploads[first + i];
-			const uint8_t *data = upload.data;
-			memcpy(splats.ptr() + i * CHUNK_SPLATS * sizeof(PackedSplat), data, upload.splat_count * sizeof(PackedSplat));
-			data += upload.splat_count * sizeof(PackedSplat);
+			memcpy(splats.ptr() + i * CHUNK_SPLATS * sizeof(PackedSplat), upload.data, upload.splat_count * sizeof(PackedSplat));
 			if (p_sh_stride > 0) {
-				memcpy(sh.ptr() + i * sh_slot_size, data, upload.splat_count * p_sh_stride);
-				data += upload.splat_count * p_sh_stride;
-			}
-			if (p_has_paint) {
-				memcpy(paint.ptr() + i * CHUNK_SPLATS * sizeof(PackedPaint), data, upload.splat_count * sizeof(PackedPaint));
+				memcpy(sh.ptr() + i * sh_slot_size, upload.data + upload.splat_count * sizeof(PackedSplat), upload.splat_count * p_sh_stride);
 			}
 		}
 		const uint32_t slot = p_uploads[first].slot;
@@ -298,15 +359,12 @@ void GaussianSplatStorage::_upload_stream_chunks(LocalVector<StreamUpload> &p_up
 		if (!sh.is_empty()) {
 			RD::get_singleton()->buffer_update(stream_pool.sh_buffer, slot * sh_slot_size, sh.size(), sh.ptr());
 		}
-		if (!paint.is_empty()) {
-			RD::get_singleton()->buffer_update(stream_pool.paint_buffer, slot * CHUNK_SPLATS * sizeof(PackedPaint), paint.size(), paint.ptr());
-		}
 		first = end;
 	}
 }
 
 void GaussianSplatStorage::_free_stream_pool() {
-	for (RID *buffer : { &stream_pool.splat_buffer, &stream_pool.sh_buffer, &stream_pool.paint_buffer }) {
+	for (RID *buffer : { &stream_pool.splat_buffer, &stream_pool.sh_buffer }) {
 		if (buffer->is_valid()) {
 			RD::get_singleton()->free_rid(*buffer);
 		}
@@ -314,19 +372,15 @@ void GaussianSplatStorage::_free_stream_pool() {
 	stream_pool = StreamPool();
 }
 
-bool GaussianSplatStorage::_resize_stream_pool(uint32_t p_capacity, uint32_t p_sh_stride, bool p_has_paint) {
+bool GaussianSplatStorage::_resize_stream_pool(uint32_t p_capacity, uint32_t p_sh_stride) {
 	RD *rd = RD::get_singleton();
 	StreamPool pool;
 	pool.capacity = p_capacity;
 	pool.sh_stride = p_sh_stride;
-	pool.has_paint = p_has_paint;
 	pool.splat_buffer = rd->storage_buffer_create(p_capacity * CHUNK_SPLATS * sizeof(PackedSplat));
 	// Without view-dependent colors there is no data, but the shader still needs a buffer.
 	pool.sh_buffer = rd->storage_buffer_create(MAX(p_capacity * CHUNK_SPLATS * p_sh_stride, uint32_t(sizeof(uint32_t))));
-	if (p_has_paint) {
-		pool.paint_buffer = rd->storage_buffer_create(p_capacity * CHUNK_SPLATS * sizeof(PackedPaint));
-	}
-	if (pool.splat_buffer.is_null() || pool.sh_buffer.is_null() || (p_has_paint && pool.paint_buffer.is_null())) {
+	if (pool.splat_buffer.is_null() || pool.sh_buffer.is_null()) {
 		SWAP(pool, stream_pool);
 		_free_stream_pool();
 		SWAP(pool, stream_pool);
@@ -335,18 +389,14 @@ bool GaussianSplatStorage::_resize_stream_pool(uint32_t p_capacity, uint32_t p_s
 
 	const uint32_t previous_capacity = stream_pool.capacity;
 	const uint32_t used_count = previous_capacity - stream_pool.free_slots.size();
-	const bool same_layout = stream_pool.sh_stride == p_sh_stride && stream_pool.has_paint == p_has_paint;
 	if (used_count == 0) {
 		for (uint32_t i = p_capacity; i > 0; i--) {
 			pool.free_slots.push_back(i - 1);
 		}
-	} else if (same_layout && p_capacity >= previous_capacity) {
+	} else if (stream_pool.sh_stride == p_sh_stride && p_capacity >= previous_capacity) {
 		rd->buffer_copy(stream_pool.splat_buffer, pool.splat_buffer, 0, 0, previous_capacity * CHUNK_SPLATS * sizeof(PackedSplat));
 		if (p_sh_stride > 0) {
 			rd->buffer_copy(stream_pool.sh_buffer, pool.sh_buffer, 0, 0, previous_capacity * CHUNK_SPLATS * p_sh_stride);
-		}
-		if (p_has_paint) {
-			rd->buffer_copy(stream_pool.paint_buffer, pool.paint_buffer, 0, 0, previous_capacity * CHUNK_SPLATS * sizeof(PackedPaint));
 		}
 		for (uint32_t i = p_capacity; i > previous_capacity; i--) {
 			pool.free_slots.push_back(i - 1);
@@ -392,16 +442,13 @@ bool GaussianSplatStorage::_resize_stream_pool(uint32_t p_capacity, uint32_t p_s
 		if (stream_pool.sh_stride > 0 && p_sh_stride > 0) {
 			copy_slots(stream_pool.sh_buffer, pool.sh_buffer, CHUNK_SPLATS * stream_pool.sh_stride, CHUNK_SPLATS * p_sh_stride);
 		}
-		if (stream_pool.has_paint && p_has_paint) {
-			copy_slots(stream_pool.paint_buffer, pool.paint_buffer, CHUNK_SPLATS * sizeof(PackedPaint), CHUNK_SPLATS * sizeof(PackedPaint));
-		}
 		for (uint32_t i = p_capacity; i > next_slot; i--) {
 			pool.free_slots.push_back(i - 1);
 		}
 	}
 
 	SWAP(pool, stream_pool);
-	for (RID buffer : { pool.splat_buffer, pool.sh_buffer, pool.paint_buffer }) {
+	for (RID buffer : { pool.splat_buffer, pool.sh_buffer }) {
 		if (buffer.is_valid()) {
 			rd->free_rid(buffer);
 		}
@@ -411,7 +458,6 @@ bool GaussianSplatStorage::_resize_stream_pool(uint32_t p_capacity, uint32_t p_s
 
 void GaussianSplatStorage::_update_stream_pool() {
 	uint32_t sh_stride = stream_pool.sh_stride;
-	bool has_paint = stream_pool.has_paint;
 	uint64_t total_count = 0;
 	uint64_t required_count = 0;
 	for (const Ref<GaussianSplatStream> &stream : streams) {
@@ -419,18 +465,16 @@ void GaussianSplatStorage::_update_stream_pool() {
 			continue; // Don't try again.
 		}
 		sh_stride = MAX(sh_stride, stream->file->get_sh_stride());
-		has_paint = has_paint || stream->file->get_info().has_paint;
 		total_count += stream->slots.size();
 		required_count += stream->root_count;
 	}
 
-	const uint64_t slot_size = CHUNK_SPLATS * (sizeof(PackedSplat) + sh_stride + (has_paint ? sizeof(PackedPaint) : 0));
+	const uint64_t slot_size = CHUNK_SPLATS * (sizeof(PackedSplat) + sh_stride);
 	const uint64_t budget = GLOBAL_GET_CACHED(uint64_t, "rendering/gaussian_splatting/streaming/memory_budget_mb") * 1024 * 1024 / slot_size;
 	constexpr uint64_t MAX_CAPACITY = UINT32_MAX / (CHUNK_SPLATS * sizeof(PackedSplat));
 	const uint32_t max_capacity = MIN(MAX(budget, required_count), MIN(MAX_CAPACITY, uint64_t(max_stream_capacity)));
 	const uint32_t capacity = MIN(total_count, uint64_t(max_capacity));
-	const bool same_layout = sh_stride == stream_pool.sh_stride && has_paint == stream_pool.has_paint;
-	if (same_layout && stream_pool.capacity >= capacity && stream_pool.capacity <= max_capacity) {
+	if (sh_stride == stream_pool.sh_stride && stream_pool.capacity >= capacity && stream_pool.capacity <= max_capacity) {
 		return;
 	}
 
@@ -438,7 +482,7 @@ void GaussianSplatStorage::_update_stream_pool() {
 	if (used_count > capacity) {
 		_unload_stream_groups(used_count - capacity);
 	}
-	if (!_resize_stream_pool(capacity, sh_stride, has_paint)) {
+	if (!_resize_stream_pool(capacity, sh_stride)) {
 		max_stream_capacity = stream_pool.capacity;
 	}
 	last_stream_views.clear();
@@ -457,7 +501,7 @@ void GaussianSplatStorage::_load_new_streams() {
 			ERR_PRINT(vformat("Can't read Gaussian splats from \"%s\".", file->get_path()));
 			continue;
 		}
-		if (file->get_sh_stride() > stream_pool.sh_stride || (file->get_info().has_paint && !stream_pool.has_paint)) {
+		if (file->get_sh_stride() > stream_pool.sh_stride) {
 			stream->has_failed = true; // The buffers couldn't be created, which already was an error.
 			continue;
 		}
@@ -501,7 +545,7 @@ void GaussianSplatStorage::_load_new_streams() {
 			stream->details[parent] = 1.0f;
 			available -= child_count;
 		}
-		_upload_stream_chunks(uploads, file->get_sh_stride(), file->get_info().has_paint);
+		_upload_stream_chunks(uploads, file->get_sh_stride());
 	}
 	// Also if something failed. Copies share the file, so only do this at the end.
 	for (const Ref<GaussianSplatStream> &stream : new_streams) {
@@ -562,7 +606,7 @@ void GaussianSplatStorage::_finish_stream_job() {
 			}
 			fading_groups.push_back({ stream, group.parent });
 		}
-		_upload_stream_chunks(uploads, stream->file->get_sh_stride(), stream->file->get_info().has_paint);
+		_upload_stream_chunks(uploads, stream->file->get_sh_stride());
 	}
 	if (!stream_job.loaded_groups.is_empty()) {
 		last_stream_views.clear(); // There can be more to load for the same views.

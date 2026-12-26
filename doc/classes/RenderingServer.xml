@@ -1641,6 +1641,34 @@
 				Tries to free an object in the RenderingServer. To avoid memory leaks, this should be called after using an object as memory management does not occur automatically when using RenderingServer directly.
 			</description>
 		</method>
+		<method name="gaussian_splat_baked_light_create">
+			<return type="RID" />
+			<description>
+				Creates baked light for Gaussian splats and adds it to the RenderingServer. It can be accessed with the RID that is returned. This RID will be used in all [code]gaussian_splat_baked_light_*[/code] RenderingServer functions, and in [method instance_set_gaussian_splat_baked_light].
+				Once finished with your RID, you will want to free the RID using the RenderingServer's [method free_rid] method.
+				[b]Note:[/b] The equivalent resource is [GaussianSplatBakedLight].
+			</description>
+		</method>
+		<method name="gaussian_splat_baked_light_set_data">
+			<return type="void" />
+			<param index="0" name="baked_light" type="RID" />
+			<param index="1" name="count" type="int" />
+			<param index="2" name="sh_degree" type="int" />
+			<param index="3" name="paint" type="PackedByteArray" />
+			<param index="4" name="splats" type="PackedByteArray" default="PackedByteArray()" />
+			<param index="5" name="sh" type="PackedByteArray" default="PackedByteArray()" />
+			<param index="6" name="chunks" type="PackedByteArray" default="PackedByteArray()" />
+			<description>
+				Replaces baked light. It's only used with Gaussian splat clouds that have [param count] splats and a degree of [param sh_degree], see [method gaussian_splat_set_data].
+				[param paint] contains 8 bytes per splat, in this order:
+				- What the color is multiplied by, as 3 values of 10 bits for red, green and blue, starting at the lowest bit. They map to a base 2 logarithm between [code]-5[/code] and [code]5[/code]. If bit 30 is set, the splat isn't drawn because others replace it.
+				- Direction that the surface is facing, as two 16-bit integers with an octahedral encoding, or [code]0[/code] if it's unknown.
+				[param splats] and [param sh] are optional. They contain the splats that replace others, in the same format as in [method gaussian_splat_set_data]. Their paint comes after the one of the first [param count] splats.
+				[param chunks] says when to draw them, with 12 bytes for each group of up to 256 consecutive ones:
+				- Index of the chunk of the cloud that they are drawn together with, as a 32-bit integer. It can't be lower than in the group before it.
+				- Index of the first splat in [param splats] and number of splats, as 32-bit integers.
+			</description>
+		</method>
 		<method name="gaussian_splat_create">
 			<return type="RID" />
 			<description>
@@ -1659,7 +1687,6 @@
 			<param index="4" name="sh" type="PackedByteArray" />
 			<param index="5" name="aabb" type="AABB" />
 			<param index="6" name="chunks" type="PackedByteArray" default="PackedByteArray()" />
-			<param index="7" name="paint" type="PackedByteArray" default="PackedByteArray()" />
 			<description>
 				Replaces the contents of a Gaussian splat cloud with [param count] splats.
 				[param splats] contains 32 bytes per splat, in this order:
@@ -1677,9 +1704,6 @@
 				- How far its splats are from the original ones on average, as a 32-bit float. It's [code]0[/code] for the original splats, and can't be lower than for the chunks that it replaces.
 				- Index of the chunk that replaces it from farther away, as a 32-bit integer. It has to be higher than its own index, or [code]0xFFFFFFFF[/code] if there is none.
 				If [param chunks] is empty, splats are divided in the order they have, without levels of detail.
-				[param paint] is optional. If it isn't empty, the colors of the splats already include the light of static lights, so only other lights are added. It contains 8 bytes per splat, in this order:
-				- What the original color was multiplied by, as 3 values of 10 bits for red, green and blue, starting at the lowest bit. They map to a base 2 logarithm between [code]-5[/code] and [code]5[/code]. This is needed for the light of other lights, which is multiplied by the original color.
-				- Direction that the surface is facing, as two 16-bit integers with an octahedral encoding, or [code]0[/code] if it's unknown.
 			</description>
 		</method>
 		<method name="get_current_rendering_driver_name" qualifiers="const">
@@ -2054,6 +2078,16 @@
 			<param index="1" name="margin" type="float" />
 			<description>
 				Sets a margin to increase the size of the AABB when culling objects from the view frustum. This allows you to avoid culling objects that fall outside the view frustum. Equivalent to [member GeometryInstance3D.extra_cull_margin].
+			</description>
+		</method>
+		<method name="instance_set_gaussian_splat_baked_light">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="baked_light" type="RID" />
+			<param index="2" name="second_baked_light" type="RID" default="RID()" />
+			<param index="3" name="blend" type="float" default="0.0" />
+			<description>
+				Sets the baked light of the Gaussian splats of the instance, and how much of it is replaced by a second one. Equivalent to [member GaussianSplat3D.baked_light], [member GaussianSplat3D.second_baked_light] and [member GaussianSplat3D.baked_light_blend].
 			</description>
 		</method>
 		<method name="instance_set_gaussian_splat_lighting">

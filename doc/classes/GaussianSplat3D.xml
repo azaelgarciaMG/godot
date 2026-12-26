@@ -8,7 +8,23 @@
 		Splats are hidden behind opaque geometry, and are drawn before transparent materials. Overlapping [GaussianSplat3D] nodes are sorted correctly with each other.
 		[b]Note:[/b] Gaussian splats are only visible in the Forward+ renderer.
 		The lighting of the capture is part of the colors of the splats. Lights in the scene are added on top of it, including the shadows that other objects cast on the splats. Use [member captured_light_energy] and [member scene_light_energy] to adjust the balance between both.
-		Lights that never change can be baked into the colors of the splats, so there is no lighting to calculate while rendering. The only cost are up to 12% more splats, as large ones are split where the light changes. This also adds the light that the splats reflect on each other. To do this, set [member Light3D.light_bake_mode] to [constant Light3D.BAKE_STATIC] and use [b]Bake Light[/b] at the top of the 3D editor while the node is selected. Other lights still affect the splats in real time, which only has a cost while they reach them. Meshes only cast baked shadows if [member GeometryInstance3D.gi_mode] is [constant GeometryInstance3D.GI_MODE_STATIC] and they don't have a skeleton. The result is saved as another [GaussianSplatData], which replaces the one in [member splats]. The original one isn't changed, and is only needed to bake again. To go back to it, assign it to [member splats]. Bake again after changing static lights and geometry, moving the splats, or changing [member captured_light_color], [member captured_light_energy], [member scene_light_energy] or [member surface_shading]. Baked lights can't be changed or turned off while the project is running.
+		Lights that never change can be baked, so there is no lighting to calculate while rendering. The only cost are up to 12% more splats, as large ones are split where the light changes. This also adds the light that the splats reflect on each other. To do this, set [member Light3D.light_bake_mode] to [constant Light3D.BAKE_STATIC] and use [b]Bake Light[/b] at the top of the 3D editor while the node is selected. Other lights still affect the splats in real time, which only has a cost while they reach them. Meshes only cast baked shadows if [member GeometryInstance3D.gi_mode] is [constant GeometryInstance3D.GI_MODE_STATIC] and they don't have a skeleton. The result is saved as a [GaussianSplatBakedLight], and assigned to [member baked_light]. Bake again after changing static lights and geometry, moving the splats, or changing [member captured_light_color], [member captured_light_energy], [member scene_light_energy] or [member surface_shading].
+		The splats don't change when baking, so several scenes can show the same [member splats] with different lighting. A scene can also have several of them, and change between them while the project is running:
+		[codeblocks]
+		[gdscript]
+		# Both were baked with different lights. To bake another one, clear `baked_light` first.
+		$GaussianSplat3D.baked_light = preload("res://day_light.res")
+		$GaussianSplat3D.second_baked_light = preload("res://night_light.res")
+		create_tween().tween_property($GaussianSplat3D, "baked_light_blend", 1.0, 5.0)
+		[/gdscript]
+		[csharp]
+		// Both were baked with different lights. To bake another one, clear `BakedLight` first.
+		var splats = GetNode&lt;GaussianSplat3D&gt;("GaussianSplat3D");
+		splats.BakedLight = GD.Load&lt;GaussianSplatBakedLight&gt;("res://day_light.res");
+		splats.SecondBakedLight = GD.Load&lt;GaussianSplatBakedLight&gt;("res://night_light.res");
+		CreateTween().TweenProperty(splats, "baked_light_blend", 1.0, 5.0);
+		[/csharp]
+		[/codeblocks]
 		[b]Note:[/b] Each splat has a single color, so baked shadows can't have more detail than the splats. Shadows on plain surfaces can be a bit uneven, as they tend to have large splats. Use real-time lights for small and sharp shadows.
 		[b]Note:[/b] Gaussian splats have no surface normals, so they are lit as if they were always facing the light, unless [member surface_shading] is used. They don't have specular reflections. Light projectors, ambient light and global illumination don't affect them, and shadows on them only get softer with [member Light3D.light_size] or [member Light3D.light_angular_distance] if the light is baked.
 		[b]Note:[/b] Gaussian splats aren't affected by fog, and only cast shadows on each other when baking light with [member bake_splat_shadows]. They also don't appear in viewports with multiple views, such as when using XR.
@@ -27,21 +43,32 @@
 		<member name="bake_splat_shadows" type="bool" setter="set_bake_splat_shadows" getter="is_baking_splat_shadows" default="false">
 			If [code]true[/code], splats also cast shadows on other splats when baking light. This is slow, and less accurate than the shadows of a mesh with the shape of the capture. It's meant for captures that don't have such a mesh. If there is one, don't use both, as surfaces would be darker than they should.
 		</member>
+		<member name="baked_light" type="GaussianSplatBakedLight" setter="set_baked_light" getter="get_baked_light">
+			The light that was baked for [member splats]. While there is one, lights with the [constant Light3D.BAKE_STATIC] mode don't affect the splats in real time, and [member captured_light_color] and [member captured_light_energy] are already part of it. If it was made for other splats, it's ignored and the node has a warning.
+			[b]Bake Light[/b] replaces the contents of this resource if there is one, or creates another one otherwise. To keep the current light, clear this property before baking.
+		</member>
+		<member name="baked_light_blend" type="float" setter="set_baked_light_blend" getter="get_baked_light_blend" default="0.0">
+			Fades from [member baked_light] at [code]0[/code] to [member second_baked_light] at [code]1[/code]. If one of them is empty, the original colors of the splats are used instead, multiplied by [member captured_light_color] and [member captured_light_energy]. Values between [code]0[/code] and [code]1[/code] are slightly slower to render.
+			[b]Note:[/b] This isn't affected by the lights in the scene, which have to be changed separately for other objects.
+		</member>
 		<member name="captured_light_color" type="Color" setter="set_captured_light_color" getter="get_captured_light_color" default="Color(1, 1, 1, 1)">
 			Tints the original colors of the splats, for example to make them warmer or colder. This doesn't affect the light added by the scene.
 		</member>
 		<member name="captured_light_energy" type="float" setter="set_captured_light_energy" getter="get_captured_light_energy" default="1.0">
-			Multiplies the original colors of the splats, which include the light that was present during the capture. Lower it to make the scene darker, so that lights in the scene stand out. If [member splats] has baked light, this only has an effect after baking again.
+			Multiplies the original colors of the splats, which include the light that was present during the capture. Lower it to make the scene darker, so that lights in the scene stand out. With [member baked_light], this only has an effect after baking again.
 		</member>
 		<member name="lod_bias" type="float" setter="set_lod_bias" getter="get_lod_bias" default="1.0">
 			Changes at which distance splats are replaced by fewer and larger ones. Higher values keep more detail, and lower values are faster. Values around [code]0.5[/code] are usually hard to tell apart from [code]1[/code], below [code]0.25[/code] small objects get blurry, and [code]4[/code] is about the same as no level of detail at all. The levels of detail are generated when importing, and are used according to [member Viewport.mesh_lod_threshold], like those of meshes. See also [member ProjectSettings.rendering/gaussian_splatting/max_visible_splats].
 		</member>
 		<member name="scene_light_energy" type="float" setter="set_scene_light_energy" getter="get_scene_light_energy" default="1.0">
-			Multiplies the light that the splats receive from [Light3D] nodes. If set to [code]0[/code], they don't affect the splats. If [member splats] has baked light, this only affects real-time lights until it's baked again. To exclude only some lights, use [member Light3D.light_cull_mask] and [member VisualInstance3D.layers] instead.
+			Multiplies the light that the splats receive from [Light3D] nodes. If set to [code]0[/code], they don't affect the splats. With [member baked_light], this only affects real-time lights until it's baked again. To exclude only some lights, use [member Light3D.light_cull_mask] and [member VisualInstance3D.layers] instead.
 			[b]Note:[/b] To receive shadows without making a scene brighter that already has the right lighting, place a light that matches the captured one, and split the energy between this property and [member captured_light_energy].
 		</member>
+		<member name="second_baked_light" type="GaussianSplatBakedLight" setter="set_second_baked_light" getter="get_second_baked_light">
+			Another light that was baked for the same [member splats], to fade to it with [member baked_light_blend].
+		</member>
 		<member name="splats" type="GaussianSplatData" setter="set_splats" getter="get_splats">
-			The splats to display. If they have baked light, lights with the [constant Light3D.BAKE_STATIC] mode don't affect them in real time.
+			The splats to display.
 		</member>
 		<member name="surface_shading" type="float" setter="set_surface_shading" getter="get_surface_shading" default="0.0">
 			How much the light that splats receive depends on the direction their surface is facing. If set to [code]0[/code], they are lit as if they were always facing the light. If set to [code]1[/code], they are lit like a mesh with a rough material, so surfaces that face away from a light stay dark.

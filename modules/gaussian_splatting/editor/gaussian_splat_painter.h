@@ -32,15 +32,13 @@
 
 #include "servers/rendering/storage/gaussian_splat_storage.h"
 
-// Changes the color of Gaussian splats as if they were lit. This includes all of the spherical harmonics, so splats
-// keep how they look from each direction.
+// Prepares Gaussian splats for the light that is baked for them.
 class GaussianSplatPainter {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
 
 public:
-	// Takes linear light. The result is what can be stored, so it's never entirely black.
+	// How much light changes the sRGB-encoded color. Takes linear light. The result is what can be stored, so it's never entirely black.
 	static Vector3 get_tint(const Vector3 &p_light);
-	static void paint(const Vector3 &p_tint, int p_sh_degree, PackedSplat &r_splat, uint32_t *r_sh);
 
 	// Replaces a splat by several that are narrower along one of its axes, so that they can have different
 	// colors. Together they look the same as before. The one in the center comes first.

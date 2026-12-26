@@ -44,12 +44,9 @@ void GaussianSplatData::_set_file(const Ref<GaussianSplatFile> &p_file) {
 	splat_count = info.splat_count;
 	sh_degree = info.sh_degree;
 	aabb = info.aabb;
-	has_paint = info.has_paint;
-	bake_settings = info.bake_settings;
 	splats.clear();
 	sh.clear();
 	chunks.clear();
-	paint.clear();
 
 	RS::get_singleton()->gaussian_splat_set_file(gaussian_splat, file);
 	emit_changed();
@@ -78,16 +75,15 @@ Error GaussianSplatData::save_file(const String &p_path, ResourceUID::ID p_uid) 
 	info.splat_count = splat_count;
 	info.sh_degree = sh_degree;
 	info.aabb = aabb;
-	info.bake_settings = bake_settings;
-	return GaussianSplatFile::save(p_path, info, data.splats, data.sh, data.chunks, data.paint, p_uid);
+	return GaussianSplatFile::save(p_path, info, data.splats, data.sh, data.chunks, p_uid);
 }
 
 GaussianSplatData::PackedData GaussianSplatData::get_packed_data() const {
 	if (file.is_null()) {
-		return { splats, sh, chunks, paint };
+		return { splats, sh, chunks };
 	}
 	PackedData data;
-	const Error err = file->read_all(data.splats, data.sh, data.chunks, data.paint);
+	const Error err = file->read_all(data.splats, data.sh, data.chunks);
 	ERR_FAIL_COND_V_MSG(err != OK, PackedData(), vformat("Can't read Gaussian splats from \"%s\".", file->get_path()));
 	return data;
 }
@@ -96,7 +92,7 @@ uint64_t GaussianSplatData::get_packed_size() const {
 	if (file.is_valid()) {
 		return file->get_chunks_size(0, file->get_chunks().size());
 	}
-	return splats.size() + sh.size() + paint.size();
+	return splats.size() + sh.size();
 }
 
 Error GaussianSplatData::copy_from(const Ref<Resource> &p_resource) {
@@ -111,14 +107,13 @@ Error GaussianSplatData::copy_from(const Ref<Resource> &p_resource) {
 	return OK;
 }
 
-Error GaussianSplatData::set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) {
+Error GaussianSplatData::set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {
 	ERR_FAIL_COND_V(p_splat_count < 0, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_sh_degree < 0 || p_sh_degree > RendererGaussianSplatStorage::MAX_SH_DEGREE, ERR_INVALID_PARAMETER);
 	const uint64_t packed_count = p_splats.size() / sizeof(RendererGaussianSplatStorage::PackedSplat);
 	ERR_FAIL_COND_V(p_splats.size() % sizeof(RendererGaussianSplatStorage::PackedSplat) != 0, ERR_INVALID_DATA);
 	ERR_FAIL_COND_V(p_chunks.is_empty() ? packed_count != uint64_t(p_splat_count) : packed_count < uint64_t(p_splat_count), ERR_INVALID_DATA);
 	ERR_FAIL_COND_V(uint64_t(p_sh.size()) != packed_count * RendererGaussianSplatStorage::get_sh_stride(p_sh_degree), ERR_INVALID_DATA);
-	ERR_FAIL_COND_V(!p_paint.is_empty() && uint64_t(p_paint.size()) != packed_count * sizeof(RendererGaussianSplatStorage::PackedPaint), ERR_INVALID_DATA);
 
 	file.unref();
 	splat_count = p_splat_count;
@@ -127,18 +122,25 @@ Error GaussianSplatData::set_packed_data(int p_splat_count, int p_sh_degree, con
 	sh = p_sh;
 	aabb = p_aabb;
 	chunks = p_chunks;
-	paint = p_paint;
-	has_paint = !paint.is_empty();
-	bake_settings = Dictionary();
+	content_hash = 0;
 
-	RS::get_singleton()->gaussian_splat_set_data(gaussian_splat, packed_count, sh_degree, splats, sh, aabb, chunks, paint);
+	RS::get_singleton()->gaussian_splat_set_data(gaussian_splat, packed_count, sh_degree, splats, sh, aabb, chunks);
 	emit_changed();
 	return OK;
 }
 
-void GaussianSplatData::set_bake_settings(const Dictionary &p_settings) {
-	bake_settings = p_settings;
-	emit_changed();
+int GaussianSplatData::get_packed_splat_count() const {
+	return file.is_valid() ? file->get_info().packed_splat_count : splats.size() / sizeof(RendererGaussianSplatStorage::PackedSplat);
+}
+
+uint32_t GaussianSplatData::get_content_hash() const {
+	if (file.is_valid()) {
+		return file->get_content_hash();
+	}
+	if (content_hash == 0) {
+		content_hash = MAX(hash_murmur3_buffer(splats.ptr(), splats.size()), 1u);
+	}
+	return content_hash;
 }
 
 void GaussianSplatData::_set_data(const Dictionary &p_data) {
@@ -148,8 +150,8 @@ void GaussianSplatData::_set_data(const Dictionary &p_data) {
 	}
 
 	ERR_FAIL_COND(!p_data.has("splat_count") || !p_data.has("sh_degree") || !p_data.has("splats") || !p_data.has("sh") || !p_data.has("aabb"));
-	set_packed_data(p_data["splat_count"], p_data["sh_degree"], p_data["splats"], p_data["sh"], p_data["aabb"], p_data.get("chunks", Vector<uint8_t>()), p_data.get("paint", Vector<uint8_t>()));
-	set_bake_settings(p_data.get("bake_settings", Dictionary()));
+	ERR_FAIL_COND_MSG(p_data.has("paint"), vformat("The Gaussian splats in \"%s\" have baked light in their colors, which isn't supported anymore. Use the original ones, and bake the light again.", get_path()));
+	set_packed_data(p_data["splat_count"], p_data["sh_degree"], p_data["splats"], p_data["sh"], p_data["aabb"], p_data.get("chunks", Vector<uint8_t>()));
 }
 
 Dictionary GaussianSplatData::_get_data() const {
@@ -164,10 +166,6 @@ Dictionary GaussianSplatData::_get_data() const {
 		if (!packed_data.chunks.is_empty()) {
 			data["chunks"] = packed_data.chunks;
 		}
-		if (has_paint) {
-			data["paint"] = packed_data.paint;
-			data["bake_settings"] = bake_settings;
-		}
 	}
 	return data;
 }
@@ -176,7 +174,6 @@ void GaussianSplatData::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_splat_count"), &GaussianSplatData::get_splat_count);
 	ClassDB::bind_method(D_METHOD("get_sh_degree"), &GaussianSplatData::get_sh_degree);
 	ClassDB::bind_method(D_METHOD("get_aabb"), &GaussianSplatData::get_aabb);
-	ClassDB::bind_method(D_METHOD("has_baked_light"), &GaussianSplatData::has_baked_light);
 
 	ClassDB::bind_method(D_METHOD("_set_data", "data"), &GaussianSplatData::_set_data);
 	ClassDB::bind_method(D_METHOD("_get_data"), &GaussianSplatData::_get_data);

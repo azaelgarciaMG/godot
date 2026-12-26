@@ -42,7 +42,6 @@ GaussianSplatLOD::Cluster GaussianSplatLOD::Cluster::from_splat(const PackedSpla
 	for (int i = 0; i < 3; i++) {
 		cluster.position[i] = p_splat.position[i];
 		cluster.color[i] = Math::half_to_float(p_splat.color[i]);
-		cluster.visible_color[i] = cluster.color[i];
 		scale[i] = Storage::unpack_scale(p_splat.scale[i]);
 	}
 	constexpr int axes[6][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 0, 1 }, { 0, 2 }, { 1, 2 } };
@@ -105,7 +104,6 @@ void GaussianSplatLOD::Cluster::merge(const Cluster &p_other) {
 	for (int i = 0; i < 3; i++) {
 		position[i] += offset[i] * weight;
 		color[i] = Math::lerp(color[i], p_other.color[i], weight);
-		visible_color[i] = Math::lerp(visible_color[i], p_other.visible_color[i], weight);
 	}
 	variance = Math::lerp(variance, p_other.variance, weight) + distance_squared * spread;
 	opacity = 1.0f - (1.0f - opacity) * (1.0f - p_other.opacity);
@@ -119,7 +117,7 @@ float GaussianSplatLOD::Cluster::get_cost(const Cluster &p_other) const {
 	for (int i = 0; i < 3; i++) {
 		const float offset = position[i] - p_other.position[i];
 		distance += offset * offset;
-		const float color_offset = visible_color[i] - p_other.visible_color[i];
+		const float color_offset = color[i] - p_other.color[i];
 		color_distance += color_offset * color_offset;
 		const float same_axis = covariance[i] - p_other.covariance[i];
 		const float other_axes = covariance[i + 3] - p_other.covariance[i + 3];
@@ -139,7 +137,7 @@ static uint64_t _spread_bits(uint64_t p_value) {
 	return (p_value | (p_value << 2)) & 0x1249249249249249ULL;
 }
 
-void GaussianSplatLOD::_sort(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_paint, uint32_t p_count) {
+void GaussianSplatLOD::_sort(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, uint32_t p_count) {
 	const PackedSplat *source = reinterpret_cast<const PackedSplat *>(p_splats.ptr());
 
 	AABB bounds;
@@ -177,9 +175,6 @@ void GaussianSplatLOD::_sort(const Vector<uint8_t> &p_splats, const Vector<uint8
 	for (uint32_t i = 0; i < p_count; i++) {
 		splats_write[i] = source[order[i].index];
 		memcpy(sh_write + uint64_t(i) * sh_stride, p_sh.ptr() + uint64_t(order[i].index) * sh_stride, sh_stride);
-		if (paint_write) {
-			paint_write[i] = reinterpret_cast<const PackedPaint *>(p_paint.ptr())[order[i].index];
-		}
 	}
 }
 
@@ -199,8 +194,6 @@ void GaussianSplatLOD::_merge_chunks(uint32_t p_index, void *p_userdata) {
 	struct MergedSplat {
 		Cluster cluster;
 		float coefficients[MAX_COEFFICIENTS];
-		Vector3 tint;
-		Vector3 normal; // Shorter if they were different.
 	};
 	LocalVector<MergedSplat> merged;
 	merged.reserve(CHUNK_SPLATS * 2);
@@ -215,14 +208,6 @@ void GaussianSplatLOD::_merge_chunks(uint32_t p_index, void *p_userdata) {
 				uint32_t word;
 				memcpy(&word, sh_write + uint64_t(j) * sh_stride + k / 8 * sizeof(uint32_t), sizeof(uint32_t));
 				splat.coefficients[k] = (int((word >> (k % 8 * 4)) & 15) - Storage::SH_QUANTIZED_MAX) * sh_scale / Storage::SH_QUANTIZED_MAX;
-			}
-			if (paint_write) {
-				splat.tint = Storage::unpack_tint(paint_write[j].tint);
-				splat.normal = Storage::unpack_normal(paint_write[j].normal);
-				for (int k = 0; k < 3; k++) {
-					const float original_color = Storage::remove_tint(splat.cluster.color[k], splat.tint[k]);
-					splat.cluster.visible_color[k] = Math::lerp(splat.cluster.color[k], original_color, ORIGINAL_COLOR_WEIGHT);
-				}
 			}
 			merged.push_back(splat);
 		}
@@ -267,8 +252,6 @@ void GaussianSplatLOD::_merge_chunks(uint32_t p_index, void *p_userdata) {
 		for (int i = 0; i < coefficient_count; i++) {
 			merged[best].coefficients[i] = Math::lerp(merged[best].coefficients[i], merged[other].coefficients[i], weight);
 		}
-		merged[best].tint = merged[best].tint.lerp(merged[other].tint, weight);
-		merged[best].normal = merged[best].normal.lerp(merged[other].normal, weight);
 		removed[other] = true;
 		find_closest(best);
 		for (uint32_t i = 0; i < count; i++) {
@@ -301,15 +284,11 @@ void GaussianSplatLOD::_merge_chunks(uint32_t p_index, void *p_userdata) {
 			memcpy(sh_write + uint64_t(target) * sh_stride + word_start / 2, &word, sizeof(uint32_t));
 		}
 		splats_write[target] = splat;
-		if (paint_write) {
-			paint_write[target].tint = Storage::pack_tint(merged[i].tint);
-			paint_write[target].normal = merged[i].normal.length() > MIN_NORMAL_LENGTH ? Storage::pack_normal(merged[i].normal.normalized()) : 0;
-		}
 		variances[target] = merged[i].cluster.variance;
 		variance_sum += merged[i].cluster.variance * merged[i].cluster.mass;
 		mass_sum += merged[i].cluster.mass;
 		for (int j = 0; j < 3; j++) {
-			const float color = merged[i].cluster.visible_color[j];
+			const float color = merged[i].cluster.color[j];
 			color_sum[j] += color * merged[i].cluster.mass;
 			color_square_sum += color * color * merged[i].cluster.mass;
 		}
@@ -325,7 +304,7 @@ void GaussianSplatLOD::_merge_chunks(uint32_t p_index, void *p_userdata) {
 		color_variance -= (color / mass_sum) * (color / mass_sum);
 	}
 	const float contrast = Math::sqrt(MAX(color_variance, 0.0f) / 3.0f);
-	chunk.error = Math::sqrt(variance_sum / mass_sum) * CLAMP(contrast / (paint_write ? USUAL_BAKED_CONTRAST : USUAL_CONTRAST), MIN_CONTRAST_FACTOR, MAX_CONTRAST_FACTOR);
+	chunk.error = Math::sqrt(variance_sum / mass_sum) * CLAMP(contrast / USUAL_CONTRAST, MIN_CONTRAST_FACTOR, MAX_CONTRAST_FACTOR);
 	for (uint32_t i = 0; i < 2; i++) {
 		const Chunk &child = chunks[children[chunk_index].chunks[i]];
 		aabb.merge_with(child.get_aabb());
@@ -334,13 +313,12 @@ void GaussianSplatLOD::_merge_chunks(uint32_t p_index, void *p_userdata) {
 	chunk.set_aabb(aabb);
 }
 
-Error GaussianSplatLOD::build(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, int p_sh_degree, const Vector<uint8_t> &p_paint) {
+Error GaussianSplatLOD::build(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, int p_sh_degree) {
 	sh_degree = p_sh_degree;
 	sh_stride = Storage::get_sh_stride(sh_degree);
 	coefficient_count = ((sh_degree + 1) * (sh_degree + 1) - 1) * 3;
 	const uint32_t count = p_splats.size() / sizeof(PackedSplat);
 	ERR_FAIL_COND_V(count == 0 || uint64_t(p_sh.size()) != uint64_t(count) * sh_stride, ERR_INVALID_DATA);
-	ERR_FAIL_COND_V(!p_paint.is_empty() && uint64_t(p_paint.size()) != uint64_t(count) * sizeof(PackedPaint), ERR_INVALID_DATA);
 
 	// The number of chunks and splats of each level is known in advance.
 	chunks.clear();
@@ -394,20 +372,14 @@ Error GaussianSplatLOD::build(const Vector<uint8_t> &p_splats, const Vector<uint
 
 	splats = Vector<uint8_t>();
 	sh = Vector<uint8_t>();
-	paint = Vector<uint8_t>();
 	ERR_FAIL_COND_V(splats.resize(uint64_t(total) * sizeof(PackedSplat)) != OK, ERR_OUT_OF_MEMORY);
 	ERR_FAIL_COND_V(sh.resize_initialized(uint64_t(total) * sh_stride) != OK, ERR_OUT_OF_MEMORY);
 	splats_write = reinterpret_cast<PackedSplat *>(splats.ptrw());
 	sh_write = sh.ptrw();
-	paint_write = nullptr;
-	if (!p_paint.is_empty()) {
-		ERR_FAIL_COND_V(paint.resize(uint64_t(total) * sizeof(PackedPaint)) != OK, ERR_OUT_OF_MEMORY);
-		paint_write = reinterpret_cast<PackedPaint *>(paint.ptrw());
-	}
 	variances.clear();
 	variances.resize_initialized(total);
 
-	_sort(p_splats, p_sh, p_paint, count);
+	_sort(p_splats, p_sh, count);
 	level_starts.push_back(chunks.size());
 	for (uint32_t i = 0; i + 1 < level_starts.size(); i++) {
 		first_chunk = level_starts[i];

@@ -4,7 +4,7 @@
 		Contains the splats displayed by a [GaussianSplat3D].
 	</brief_description>
 	<description>
-		Contains a 3D Gaussian splat cloud, for use in a [GaussianSplat3D] node. This resource is created by importing a Gaussian splat PLY file, see [ResourceImporterGaussianSplat]. Baking light in the editor creates a new one from it, which has the light in its colors, see [method has_baked_light].
+		Contains a 3D Gaussian splat cloud, for use in a [GaussianSplat3D] node. This resource is created by importing a Gaussian splat PLY file, see [ResourceImporterGaussianSplat]. Baked light is stored separately, see [GaussianSplatBakedLight].
 		When saved as a [code].gsplat[/code] file, splats are streamed. Only those that matter for the current view are in memory, see [member ProjectSettings.rendering/gaussian_splatting/streaming/memory_budget_mb]. In other files, or as part of a scene, all of them are always loaded.
 	</description>
 	<tutorials>
@@ -25,13 +25,7 @@
 		<method name="get_splat_count" qualifiers="const">
 			<return type="int" />
 			<description>
-				Returns the number of splats. Baking light can increase it by up to 12%, as large splats are split where the light changes. This doesn't include the additional ones that are used from far away, see [member GaussianSplat3D.lod_bias].
-			</description>
-		</method>
-		<method name="has_baked_light" qualifiers="const">
-			<return type="bool" />
-			<description>
-				Returns [code]true[/code] if the colors of the splats include the light of static lights. This light depends on the place of the [GaussianSplat3D] in the scene, so the resource should only be shared between nodes that have the same transform and lights.
+				Returns the number of splats. This doesn't include the additional ones that are used from far away, see [member GaussianSplat3D.lod_bias].
 			</description>
 		</method>
 	</methods>

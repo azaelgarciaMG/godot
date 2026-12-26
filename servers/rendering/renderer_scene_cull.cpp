@@ -805,6 +805,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_layer_mask(gaussian_splat->instance, instance->layer_mask);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lod_bias(gaussian_splat->instance, instance->lod_bias);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_lights[0], instance->splat_baked_lights[1], instance->splat_baked_light_blend);
 				instance->base_data = gaussian_splat;
 			} break;
 			case RSE::INSTANCE_VISIBLITY_NOTIFIER: {
@@ -1579,6 +1580,20 @@ void RendererSceneCull::instance_set_gaussian_splat_lighting(RID p_instance, con
 	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
 		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
 		RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading);
+	}
+}
+
+void RendererSceneCull::instance_set_gaussian_splat_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	instance->splat_baked_lights[0] = p_baked_light;
+	instance->splat_baked_lights[1] = p_second_baked_light;
+	instance->splat_baked_light_blend = CLAMP(p_blend, 0.0f, 1.0f);
+
+	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
+		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, p_baked_light, p_second_baked_light, instance->splat_baked_light_blend);
 	}
 }
 

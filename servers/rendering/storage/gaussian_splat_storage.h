@@ -202,15 +202,14 @@ public:
 		return uint32_t(CLAMP(int(Math::round(normalized * SH_QUANTIZED_MAX)), -SH_QUANTIZED_MAX, SH_QUANTIZED_MAX) + SH_QUANTIZED_MAX);
 	}
 
-	// Splats that were painted with baked light have this too. Their colors already include the light, so it's only
-	// needed to add the light of real-time lights.
+	// Baked light is separate from the splats, so that several of them can share the same ones. It has this for each splat.
 	struct PackedPaint {
-		uint32_t tint; // What the original color was multiplied by, see pack_tint().
+		uint32_t tint; // What the color is multiplied by, see pack_tint().
 		uint32_t normal; // Of the surface that the splat lies on, see pack_normal().
 	};
 	static_assert(sizeof(PackedPaint) == 8);
 
-	// Tints aren't lower than this, which already looks black. Otherwise the original color would be lost.
+	// Tints aren't lower than this, which already looks black.
 	static constexpr float MIN_LOG_TINT = -5.0f;
 	static constexpr float MAX_LOG_TINT = 5.0f;
 
@@ -232,13 +231,6 @@ public:
 		return tint;
 	}
 
-	// Colors are sRGB-encoded, where multiplying the light is almost the same as multiplying the color, once shifted by
-	// a constant. These take the constant term of the spherical harmonics. The other coefficients are just multiplied.
-	static constexpr float SH_CONSTANT = 0.28209479f;
-	static constexpr float TINT_OFFSET = (0.5f + 0.055f) / SH_CONSTANT;
-	static float apply_tint(float p_color, float p_tint) { return (p_color + TINT_OFFSET) * p_tint - TINT_OFFSET; }
-	static float remove_tint(float p_color, float p_tint) { return (p_color + TINT_OFFSET) / p_tint - TINT_OFFSET; }
-
 	// Octahedral mapping. 0 means that there is none.
 	static uint32_t pack_normal(const Vector3 &p_normal) {
 		const Vector2 encoded = p_normal.octahedron_encode();
@@ -251,14 +243,29 @@ public:
 		return p_packed != 0 ? Vector3::octahedron_decode(Vector2(p_packed & 0xFFFF, p_packed >> 16) / 65535.0f) : Vector3();
 	}
 
+	// Splats that are too large for how much the light changes are replaced by pieces, which are only drawn together with
+	// this light. Their paint comes after the one of all other splats.
+	static constexpr uint32_t PAINT_REPLACED_BIT = 1u << 30; // In the tint. The splat has pieces.
+	struct BakedLightChunk {
+		uint32_t chunk; // The one with the splats that are replaced. Never decreases.
+		uint32_t first_splat; // Of the pieces.
+		uint32_t splat_count; // Up to CHUNK_SPLATS.
+	};
+	static_assert(sizeof(BakedLightChunk) == 12);
+
 	virtual RID gaussian_splat_allocate() { return RID(); }
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
 
-	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) {}
+	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) {}
 	// Only loads what is needed for the views that were rendered recently.
 	virtual void gaussian_splat_set_file(RID p_gaussian_splat, const Ref<GaussianSplatFile> &p_file) {}
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const { return AABB(); }
+
+	virtual RID gaussian_splat_baked_light_allocate() { return RID(); }
+	virtual void gaussian_splat_baked_light_initialize(RID p_rid) {}
+	virtual void gaussian_splat_baked_light_free(RID p_rid) {}
+	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks) {}
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }
 	virtual void gaussian_splat_instance_free(RID p_instance) {}
@@ -266,6 +273,7 @@ public:
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {}
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

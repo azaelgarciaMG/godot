@@ -167,9 +167,18 @@ class GaussianSplats {
 		uint32_t sh_degree;
 		uint32_t sh_stride;
 		uint32_t lighting_index;
-		uint32_t has_paint;
+		uint32_t paint_flags;
 		float captured_light[3];
-		float pad2;
+		float baked_light_blend;
+		float captured_tint[3];
+		float pad;
+	};
+
+	// Must match gaussian_splat_project.glsl.
+	enum PaintFlags {
+		PAINT_FLAG_BAKED_LIGHT = 1,
+		PAINT_FLAG_SECOND_BAKED_LIGHT = 2,
+		PAINT_FLAG_BLEND = 4, // Between both, where the captured light replaces the one that is missing.
 	};
 
 	struct VisibleChunk {
@@ -177,6 +186,16 @@ class GaussianSplats {
 		uint32_t splat_count;
 		float weight;
 		uint32_t first_sh; // In 32-bit words.
+		uint32_t first_paint;
+	};
+
+	// Consecutive visible chunks with the same buffers.
+	struct ChunkRange {
+		uint32_t batch;
+		uint32_t first_chunk;
+		uint32_t chunk_count;
+		// The light with the splats, or null for the ones of the cloud.
+		const GaussianSplatStorage::BakedLight *baked_light;
 	};
 
 	// A chunk on the screen. Its error is relative to the size of the viewport.
@@ -308,6 +327,8 @@ class GaussianSplats {
 	// Kept between frames to avoid allocations.
 	LocalVector<ChunkCandidate> chunk_candidates;
 	LocalVector<VisibleChunk> visible_chunks;
+	LocalVector<VisibleChunk> visible_light_chunks[2]; // Of a single cloud, with the splats that come from each baked light.
+	LocalVector<ChunkRange> chunk_ranges;
 	LocalVector<float> chunk_errors;
 	LocalVector<float> chunk_min_fades;
 	LocalVector<uint8_t> chunk_planes; // Bits of the sides of the frustum that cross each chunk.

@@ -46,20 +46,30 @@ public:
 	struct GaussianSplat {
 		uint32_t count = 0;
 		int sh_degree = 0;
-		bool has_paint = false; // There is baked light in their colors.
-		bool paint_has_normals = false;
 		AABB aabb;
 		Dependency dependency;
 		Ref<GaussianSplatStream> stream;
 		// Not used for streams.
 		RID splat_buffer;
 		RID sh_buffer;
-		RID paint_buffer;
 		LocalVector<Chunk> chunks;
+	};
+
+	struct BakedLight {
+		uint32_t splat_count = 0; // Of the cloud that it was made for.
+		int sh_degree = 0;
+		bool has_normals = false;
+		RID paint_buffer;
+		// Of the pieces.
+		RID splat_buffer;
+		RID sh_buffer;
+		LocalVector<BakedLightChunk> chunks;
 	};
 
 	struct Instance {
 		RID gaussian_splat;
+		RID baked_lights[2];
+		float baked_light_blend = 0.0f; // How much of the second one there is.
 		Transform3D transform;
 		uint32_t layer_mask = 1;
 		Color captured_light = Color(1, 1, 1); // Linear.
@@ -72,11 +82,13 @@ private:
 	static inline GaussianSplatStorage *singleton = nullptr;
 
 	mutable RID_Owner<GaussianSplat, true> gaussian_splat_owner;
+	mutable RID_Owner<BakedLight, true> baked_light_owner;
 	mutable RID_Owner<Instance> instance_owner;
 
 	const PagedArray<RID> *visible_instances = nullptr;
 
 	void _clear_data(GaussianSplat *p_gaussian_splat);
+	void _clear_baked_light(BakedLight *p_baked_light);
 
 	// How long it takes for chunks to appear once they are loaded, in seconds.
 	static constexpr float STREAM_FADE_TIME = 0.25f;
@@ -86,10 +98,8 @@ private:
 	struct StreamPool {
 		uint32_t capacity = 0;
 		uint32_t sh_stride = 0; // The largest one.
-		bool has_paint = false;
 		RID splat_buffer;
 		RID sh_buffer;
-		RID paint_buffer;
 		LocalVector<uint32_t> free_slots;
 	} stream_pool;
 
@@ -124,9 +134,9 @@ private:
 	void _load_stream_chunk(const Ref<GaussianSplatStream> &p_stream, uint32_t p_chunk, const uint8_t *p_data, LocalVector<StreamUpload> &r_uploads);
 	void _unload_stream_group(const Ref<GaussianSplatStream> &p_stream, uint32_t p_parent);
 	void _unload_stream_groups(uint32_t p_chunk_count);
-	void _upload_stream_chunks(LocalVector<StreamUpload> &p_uploads, uint32_t p_sh_stride, bool p_has_paint);
+	void _upload_stream_chunks(LocalVector<StreamUpload> &p_uploads, uint32_t p_sh_stride);
 	void _update_stream_pool();
-	bool _resize_stream_pool(uint32_t p_capacity, uint32_t p_sh_stride, bool p_has_paint);
+	bool _resize_stream_pool(uint32_t p_capacity, uint32_t p_sh_stride);
 	void _free_stream_pool();
 
 public:
@@ -136,16 +146,14 @@ public:
 	virtual void gaussian_splat_initialize(RID p_rid) override;
 	virtual void gaussian_splat_free(RID p_rid) override;
 
-	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_paint) override;
+	virtual void gaussian_splat_set_data(RID p_gaussian_splat, int p_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks) override;
 	virtual void gaussian_splat_set_file(RID p_gaussian_splat, const Ref<GaussianSplatFile> &p_file) override;
 	virtual AABB gaussian_splat_get_aabb(RID p_gaussian_splat) const override;
 
 	RID gaussian_splat_get_splat_buffer(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? stream_pool.splat_buffer : p_gaussian_splat->splat_buffer; }
 	RID gaussian_splat_get_sh_buffer(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? stream_pool.sh_buffer : p_gaussian_splat->sh_buffer; }
-	RID gaussian_splat_get_paint_buffer(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? stream_pool.paint_buffer : p_gaussian_splat->paint_buffer; }
 	const LocalVector<Chunk> &gaussian_splat_get_chunks(const GaussianSplat *p_gaussian_splat) const { return p_gaussian_splat->stream.is_valid() ? p_gaussian_splat->stream->get_chunks() : p_gaussian_splat->chunks; }
-	// The first splat of a loaded chunk in the splat and paint buffers, and its first word in the buffer with the
-	// spherical harmonics.
+	// The first splat of a loaded chunk in the buffer, and its first word in the one with the spherical harmonics.
 	uint32_t gaussian_splat_get_first_splat(const GaussianSplat *p_gaussian_splat, uint32_t p_chunk) const { return p_gaussian_splat->stream.is_valid() ? p_gaussian_splat->stream->slots[p_chunk] * CHUNK_SPLATS : p_gaussian_splat->chunks[p_chunk].first_splat; }
 	uint32_t gaussian_splat_get_first_sh(const GaussianSplat *p_gaussian_splat, uint32_t p_chunk) const { return gaussian_splat_get_first_splat(p_gaussian_splat, p_chunk) * ((p_gaussian_splat->stream.is_valid() ? stream_pool.sh_stride : get_sh_stride(p_gaussian_splat->sh_degree)) / sizeof(uint32_t)); }
 
@@ -153,12 +161,22 @@ public:
 	void add_stream_view(const GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error);
 	void update_streams();
 
+	virtual RID gaussian_splat_baked_light_allocate() override;
+	virtual void gaussian_splat_baked_light_initialize(RID p_rid) override;
+	virtual void gaussian_splat_baked_light_free(RID p_rid) override;
+	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks) override;
+
+	bool owns_baked_light(RID p_rid) const { return baked_light_owner.owns(p_rid); }
+	// Null if it can't be used for these splats.
+	const BakedLight *get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat) const;
+
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) override;
 	virtual void gaussian_splat_instance_free(RID p_instance) override;
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) override;
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) override;
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) override;
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) override;
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) override;
 
 	virtual void set_visible_instances(const PagedArray<RID> *p_instances) override { visible_instances = p_instances; }
 	const PagedArray<RID> *get_visible_instances() const { return visible_instances; }

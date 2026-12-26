@@ -40,7 +40,6 @@
 // results in a tree, where the renderer picks the ones with just enough detail for their size on the screen.
 class GaussianSplatLOD {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
-	using PackedPaint = RendererGaussianSplatStorage::PackedPaint;
 	using Chunk = RendererGaussianSplatStorage::Chunk;
 
 	static constexpr uint32_t CHUNK_SPLATS = RendererGaussianSplatStorage::CHUNK_SPLATS;
@@ -54,14 +53,8 @@ class GaussianSplatLOD {
 	// How much the contrast within a chunk matters for its error. The usual contrast makes pictures differ by about
 	// 45 dB from the original splats at the default LOD threshold.
 	static constexpr float USUAL_CONTRAST = 0.25f;
-	static constexpr float USUAL_BAKED_CONTRAST = 0.3f; // Baked light adds contrast, so this results in the same quality.
 	static constexpr float MIN_CONTRAST_FACTOR = 0.5f;
 	static constexpr float MAX_CONTRAST_FACTOR = 5.0f;
-	// Dark splats still need some detail, as a real-time light can reach them. This is how much of their color without
-	// baked light counts.
-	static constexpr float ORIGINAL_COLOR_WEIGHT = 0.5f;
-	// Merged splats don't have a normal if those of the original ones mostly cancel out.
-	static constexpr float MIN_NORMAL_LENGTH = 0.3f;
 
 	struct SortedSplat {
 		uint64_t key = 0;
@@ -81,7 +74,6 @@ public:
 		float position[3] = {};
 		float covariance[6] = {}; // XX, YY, ZZ, XY, XZ, YZ.
 		float color[3] = {};
-		float visible_color[3] = {}; // What differences are judged by. Not the same if there is baked light.
 		float variance = 0.0f; // Average squared distance to the original splats.
 
 		static Cluster from_splat(const PackedSplat &p_splat);
@@ -97,26 +89,23 @@ private:
 
 	Vector<uint8_t> splats;
 	Vector<uint8_t> sh;
-	Vector<uint8_t> paint; // Can be empty.
 	PackedSplat *splats_write = nullptr;
 	uint8_t *sh_write = nullptr;
-	PackedPaint *paint_write = nullptr;
 	LocalVector<float> variances; // Per splat.
 	LocalVector<Chunk> chunks;
 	LocalVector<Children> children; // Per chunk.
 	uint32_t first_chunk = 0; // Of the current level.
 
-	void _sort(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_paint, uint32_t p_count);
+	void _sort(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, uint32_t p_count);
 	void _find_bounds(uint32_t p_index, void *p_userdata);
 	void _merge_chunks(uint32_t p_index, void *p_userdata);
 
 public:
-	// The original splats come first in the result, but in another order. Coarser ones follow. Paint is optional.
-	Error build(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, int p_sh_degree, const Vector<uint8_t> &p_paint = Vector<uint8_t>());
+	// The original splats come first in the result, but in another order. Coarser ones follow.
+	Error build(const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, int p_sh_degree);
 
 	const Vector<uint8_t> &get_splats() const { return splats; }
 	const Vector<uint8_t> &get_sh() const { return sh; }
-	const Vector<uint8_t> &get_paint() const { return paint; }
 	Vector<uint8_t> get_chunks() const;
 	AABB get_aabb() const { return chunks.is_empty() ? AABB() : chunks[chunks.size() - 1].get_aabb(); }
 };

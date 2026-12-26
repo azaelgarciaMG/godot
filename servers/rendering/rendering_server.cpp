@@ -2838,7 +2838,9 @@ void RenderingServer::_bind_methods() {
 	/* GAUSSIAN SPLATS */
 
 	ClassDB::bind_method(D_METHOD("gaussian_splat_create"), &RenderingServer::gaussian_splat_create);
-	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb", "chunks", "paint"), &RenderingServer::gaussian_splat_set_data, DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()));
+	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb", "chunks"), &RenderingServer::gaussian_splat_set_data, DEFVAL(PackedByteArray()));
+	ClassDB::bind_method(D_METHOD("gaussian_splat_baked_light_create"), &RenderingServer::gaussian_splat_baked_light_create);
+	ClassDB::bind_method(D_METHOD("gaussian_splat_baked_light_set_data", "baked_light", "count", "sh_degree", "paint", "splats", "sh", "chunks"), &RenderingServer::gaussian_splat_baked_light_set_data, DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()));
 
 	/* VISIBILITY NOTIFIER */
 
@@ -3256,6 +3258,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_overlay", "instance", "material"), &RenderingServer::instance_geometry_set_material_overlay);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
 	ClassDB::bind_method(D_METHOD("instance_set_gaussian_splat_lighting", "instance", "captured_light_color", "captured_light_energy", "scene_light_energy", "surface_shading"), &RenderingServer::instance_set_gaussian_splat_lighting);
+	ClassDB::bind_method(D_METHOD("instance_set_gaussian_splat_baked_light", "instance", "baked_light", "second_baked_light", "blend"), &RenderingServer::instance_set_gaussian_splat_baked_light, DEFVAL(RID()), DEFVAL(0.0));
 
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lightmap", "instance", "lightmap", "lightmap_uv_scale", "lightmap_slice"), &RenderingServer::instance_geometry_set_lightmap);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lod_bias", "instance", "lod_bias"), &RenderingServer::instance_geometry_set_lod_bias);

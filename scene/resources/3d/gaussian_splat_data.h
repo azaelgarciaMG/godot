@@ -44,13 +44,11 @@ class GaussianSplatData : public Resource {
 	int splat_count = 0;
 	int sh_degree = 0;
 	AABB aabb;
-	bool has_paint = false;
-	Dictionary bake_settings;
 	Ref<GaussianSplatFile> file; // If there is one, nothing else is kept in memory.
 	Vector<uint8_t> splats;
 	Vector<uint8_t> sh;
 	Vector<uint8_t> chunks;
-	Vector<uint8_t> paint;
+	mutable uint32_t content_hash = 0; // Only calculated when needed, and 0 before.
 
 	void _set_file(const Ref<GaussianSplatFile> &p_file);
 	void _set_data(const Dictionary &p_data);
@@ -65,7 +63,6 @@ public:
 		Vector<uint8_t> splats;
 		Vector<uint8_t> sh;
 		Vector<uint8_t> chunks;
-		Vector<uint8_t> paint;
 	};
 
 	// Files are streamed by the renderer, which only loads what is needed for the current view.
@@ -73,19 +70,16 @@ public:
 	Error save_file(const String &p_path, ResourceUID::ID p_uid = ResourceUID::INVALID_ID) const;
 
 	// Takes data packed as described in `RendererGaussianSplatStorage`. With chunks, there can be more splats after
-	// the original ones, for lower levels of detail. With paint, the colors already include baked light.
-	Error set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks = Vector<uint8_t>(), const Vector<uint8_t> &p_paint = Vector<uint8_t>());
+	// the original ones, for lower levels of detail.
+	Error set_packed_data(int p_splat_count, int p_sh_degree, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const AABB &p_aabb, const Vector<uint8_t> &p_chunks = Vector<uint8_t>());
 	PackedData get_packed_data() const; // Slow if there is a file, as this reads all of it.
 	uint64_t get_packed_size() const;
 
 	int get_splat_count() const { return splat_count; }
+	int get_packed_splat_count() const; // With the lower levels of detail.
+	uint32_t get_content_hash() const; // To know if something was made for other splats.
 	int get_sh_degree() const { return sh_degree; }
 	AABB get_aabb() const { return aabb; }
-	bool has_baked_light() const { return has_paint; }
-
-	// How light was baked, to know when it's outdated and to bake it again. See `GaussianSplat3D`.
-	void set_bake_settings(const Dictionary &p_settings);
-	Dictionary get_bake_settings() const { return bake_settings; }
 
 	virtual RID get_rid() const override { return gaussian_splat; }
 	virtual Error copy_from(const Ref<Resource> &p_resource) override;

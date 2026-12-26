@@ -47,7 +47,7 @@ class Light3D;
 class Node;
 class StaticRaycaster;
 
-// Paints the light that static lights add to the splats into their colors, including the shadows of static geometry
+// Calculates the light that static lights add to the splats, including the shadows of static geometry
 // and optionally of the splats themselves, and light reflected by them.
 //
 // Lights work like in gaussian_splat_composite.glsl, so splats look the same after baking. The difference is
@@ -62,7 +62,8 @@ class StaticRaycaster;
 // Then each splat gets light:
 // - If there is a mesh of the capture, it says which direction the surface of the splat is facing.
 // - Light that comes straight from lights is calculated for the splat itself, and reflected light is taken from the grid.
-// - Large splats are split where the light changes, and the new ones get their own light.
+// - Large splats are split where the light changes, and the new ones get their own light. The splats themselves don't
+//   change, as other lights can use them too. Instead, the result includes the new ones and which others they replace.
 class GaussianSplatLightBaker {
 public:
 	// Returns whether to cancel.
@@ -212,6 +213,8 @@ private:
 	HashMap<Vector3i, uint32_t> vote_cells; // Index of the first splat in each of them.
 	LocalVector<Vector4> vote_positions; // The last component is the weight.
 	LocalVector<Vector3> vote_normals;
+	uint32_t source_count = 0; // Without lower levels of detail.
+	uint32_t packed_count = 0;
 	uint32_t split_count = 0;
 	bool use_surfaces = false; // Only if most splats have one.
 	LocalVector<Color> reflected_light; // Per indirect cell, also where it isn't active.
@@ -285,9 +288,8 @@ private:
 	uint32_t _split_splats(uint32_t p_first, uint32_t p_max_count);
 
 public:
-	// Returns splats with the light in their colors. The source can't have any baked light. The result is null in case
-	// of an error, or without one if it was canceled.
-	Ref<GaussianSplatData> paint(GaussianSplat3D *p_node, const Ref<GaussianSplatData> &p_source, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
+	// Returns null in case of an error, or without one if it was canceled.
+	Ref<GaussianSplatBakedLight> bake(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
 
 	int get_split_count() const { return split_count; }
 	int get_light_count() const { return lights.size(); }

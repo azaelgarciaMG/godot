@@ -31,6 +31,7 @@
 #pragma once
 
 #include "scene/3d/visual_instance_3d.h"
+#include "scene/resources/3d/gaussian_splat_baked_light.h"
 #include "scene/resources/3d/gaussian_splat_data.h"
 
 class GaussianSplat3D : public VisualInstance3D {
@@ -43,12 +44,17 @@ class GaussianSplat3D : public VisualInstance3D {
 	float surface_shading = 0.0;
 	float lod_bias = 1.0;
 
+	Ref<GaussianSplatBakedLight> baked_light;
+	Ref<GaussianSplatBakedLight> second_baked_light;
+	float baked_light_blend = 0.0;
+
 	float bake_cell_size = 0.04;
 	bool bake_splat_shadows = false;
 	int bake_bounces = 3;
 
 	void _splats_changed();
 	void _update_lighting();
+	void _update_baked_light();
 
 protected:
 	static void _bind_methods();
@@ -72,6 +78,15 @@ public:
 	void set_lod_bias(float p_bias);
 	float get_lod_bias() const;
 
+	void set_baked_light(const Ref<GaussianSplatBakedLight> &p_light);
+	Ref<GaussianSplatBakedLight> get_baked_light() const;
+
+	void set_second_baked_light(const Ref<GaussianSplatBakedLight> &p_light);
+	Ref<GaussianSplatBakedLight> get_second_baked_light() const;
+
+	void set_baked_light_blend(float p_blend);
+	float get_baked_light_blend() const;
+
 	void set_bake_cell_size(float p_size);
 	float get_bake_cell_size() const;
 
@@ -81,7 +96,7 @@ public:
 	void set_bake_bounces(int p_bounces);
 	int get_bake_bounces() const;
 
-	// What can't be changed after baking light into the colors of the splats.
+	// What can't be changed after baking light.
 	Dictionary get_light_settings() const;
 
 	virtual AABB get_aabb() const override;

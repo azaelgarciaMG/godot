@@ -170,39 +170,4 @@ TEST_CASE("[GaussianSplatting] Build levels of detail") {
 	}
 }
 
-TEST_CASE("[GaussianSplatting] Build levels of detail of splats with baked light") {
-	constexpr uint32_t COUNT = 256 * 5;
-	Vector<uint8_t> splats;
-	Vector<uint8_t> paint;
-	splats.resize(COUNT * sizeof(PackedSplat));
-	paint.resize(COUNT * sizeof(Storage::PackedPaint));
-	PackedSplat *splats_write = reinterpret_cast<PackedSplat *>(splats.ptrw());
-	Storage::PackedPaint *paint_write = reinterpret_cast<Storage::PackedPaint *>(paint.ptrw());
-	const Vector3 up(0, 1, 0);
-	const Vector3 left(-1, 0, 0);
-	for (uint32_t i = 0; i < COUNT; i++) {
-		// The second half is far away.
-		const bool second = i >= COUNT / 2;
-		splats_write[i] = create_splat(Vector3(i % 32 * 0.01 + (second ? 100.0 : 0.0), 0, i / 32 * 0.01), Quaternion(), Vector3(0.01, 0.001, 0.01), 0.8);
-		paint_write[i].tint = Storage::pack_tint(second ? Vector3(0.1, 0.2, 0.3) : Vector3(2, 1, 0.5));
-		paint_write[i].normal = Storage::pack_normal(second ? up : left);
-	}
-
-	GaussianSplatLOD lod;
-	REQUIRE(lod.build(splats, Vector<uint8_t>(), 0, paint) == OK);
-	const uint32_t total = lod.get_splats().size() / sizeof(PackedSplat);
-	CHECK(total > COUNT);
-	REQUIRE(lod.get_paint().size() == total * sizeof(Storage::PackedPaint));
-	const PackedSplat *result = reinterpret_cast<const PackedSplat *>(lod.get_splats().ptr());
-	const Storage::PackedPaint *result_paint = reinterpret_cast<const Storage::PackedPaint *>(lod.get_paint().ptr());
-	uint32_t different = 0;
-	for (uint32_t i = 0; i < total; i++) {
-		const bool second = result[i].position[0] > 50.0f;
-		const Vector3 tint = second ? Vector3(0.1, 0.2, 0.3) : Vector3(2, 1, 0.5);
-		const bool same = result_paint[i].normal != 0 && Storage::unpack_normal(result_paint[i].normal).dot(second ? up : left) > 0.999 && (Storage::unpack_tint(result_paint[i].tint) / tint - Vector3(1, 1, 1)).length() < 0.02;
-		different += !same;
-	}
-	CHECK(different == 0);
-}
-
 } // namespace TestGaussianSplatLOD

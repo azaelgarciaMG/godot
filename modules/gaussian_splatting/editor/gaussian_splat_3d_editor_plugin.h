@@ -44,8 +44,6 @@ class GaussianSplat3DEditorPlugin : public EditorPlugin {
 	Button *bake = nullptr;
 	EditorFileDialog *file_dialog = nullptr;
 
-	// Returns the splats without baked light.
-	static Ref<GaussianSplatData> _get_source(const Ref<GaussianSplatData> &p_splats, String &r_error);
 	void _bake_pressed();
 	void _bake_to_file(const String &p_path);
 

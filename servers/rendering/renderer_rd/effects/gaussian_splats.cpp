@@ -163,6 +163,21 @@ GaussianSplats::ViewBuffers::~ViewBuffers() {
 	free_data();
 }
 
+// The first one that belongs to a chunk of the cloud, or a later one.
+static uint32_t _find_light_chunk(const LocalVector<RendererGaussianSplatStorage::BakedLightChunk> &p_chunks, uint32_t p_chunk) {
+	uint32_t low = 0;
+	uint32_t high = p_chunks.size();
+	while (low < high) {
+		const uint32_t middle = (low + high) / 2;
+		if (p_chunks[middle].chunk < p_chunk) {
+			low = middle + 1;
+		} else {
+			high = middle;
+		}
+	}
+	return low;
+}
+
 void GaussianSplats::_find_chunks(const GaussianSplatStorage::GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error) {
 	const LocalVector<RendererGaussianSplatStorage::Chunk> &chunks = GaussianSplatStorage::get_singleton()->gaussian_splat_get_chunks(p_gaussian_splat);
 	const GaussianSplatStream *stream = p_gaussian_splat->stream.ptr();
@@ -483,8 +498,9 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		const GaussianSplatStorage::Instance *instance = nullptr;
 		GaussianSplatView view;
 		uint32_t first_candidate = 0;
-		uint32_t first_chunk = 0;
-		uint32_t chunk_count = 0;
+		bool has_baked_light = false; // Also if none of it is left after blending.
+		const GaussianSplatStorage::BakedLight *baked_lights[2] = {};
+		float baked_light_blend = 0.0f; // Of the second one. Between 0 and 1 only if both are needed.
 	};
 
 	LightStorage *light_storage = LightStorage::get_singleton();
@@ -518,6 +534,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	LocalVector<Batch> batches;
 	chunk_candidates.clear();
 	visible_chunks.clear();
+	chunk_ranges.clear();
 	for (uint64_t i = 0; i < p_instances.size(); i++) {
 		const GaussianSplatStorage::Instance *instance = storage->get_instance(p_instances[i]);
 		ERR_CONTINUE(!instance);
@@ -536,9 +553,36 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		batch.first_candidate = chunk_candidates.size();
 		batch.view.setup(scene_data->cam_projection, batch.model_view, scene_data->cam_orthogonal, scene_data->z_near, scene_data->z_far, instance->lod_bias);
 		_find_chunks(gaussian_splat, batch.view, scene_data->screen_mesh_lod_threshold);
-		if (chunk_candidates.size() > batch.first_candidate) {
-			batches.push_back(batch);
+		if (chunk_candidates.size() == batch.first_candidate) {
+			continue;
 		}
+
+		for (int j = 0; j < 2; j++) {
+			batch.baked_lights[j] = storage->get_baked_light(instance->baked_lights[j], gaussian_splat);
+			batch.has_baked_light = batch.has_baked_light || batch.baked_lights[j];
+		}
+		if (batch.has_baked_light) {
+			batch.baked_light_blend = instance->baked_light_blend;
+			if (batch.baked_light_blend >= 1.0f) {
+				batch.baked_lights[0] = batch.baked_lights[1];
+				batch.baked_light_blend = 0.0f;
+			}
+			if (batch.baked_light_blend <= 0.0f) {
+				batch.baked_lights[1] = nullptr;
+			}
+		}
+		for (const GaussianSplatStorage::BakedLight *baked_light : batch.baked_lights) {
+			if (!baked_light || baked_light->chunks.is_empty()) {
+				continue;
+			}
+			for (uint32_t j = batch.first_candidate; j < chunk_candidates.size(); j++) {
+				ChunkCandidate &candidate = chunk_candidates[j];
+				for (uint32_t k = _find_light_chunk(baked_light->chunks, candidate.index); k < baked_light->chunks.size() && baked_light->chunks[k].chunk == candidate.index; k++) {
+					candidate.splat_count += baked_light->chunks[k].splat_count;
+				}
+			}
+		}
+		batches.push_back(batch);
 	}
 
 	// With too many splats, reduce the level of detail of all clouds.
@@ -566,7 +610,11 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		LocalVector<bool> light_reaches;
 		light_reaches.resize_initialized(lights.size());
 
-		batch.first_chunk = visible_chunks.size();
+		const uint32_t first_chunk = visible_chunks.size();
+		uint32_t light_chunk_count = 0;
+		for (LocalVector<VisibleChunk> &light_chunks : visible_light_chunks) {
+			light_chunks.clear();
+		}
 		const uint32_t last_candidate = i + 1 < batches.size() ? batches[i + 1].first_candidate : chunk_candidates.size();
 		for (uint32_t j = batch.first_candidate; j < last_candidate; j++) {
 			const ChunkCandidate &candidate = chunk_candidates[j];
@@ -574,43 +622,65 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			if (weight <= 0.0f) {
 				continue;
 			}
-			if (candidate.splat_count > MAX_SPLATS - total_count || visible_chunks.size() == MAX_VISIBLE_CHUNKS) {
+			if (candidate.splat_count > MAX_SPLATS - total_count || visible_chunks.size() + light_chunk_count >= MAX_VISIBLE_CHUNKS) {
 				WARN_PRINT_ONCE(vformat("Too many Gaussian splats in view, only %d can be rendered at once. Some will be missing.", MAX_SPLATS));
 				break;
 			}
 			const RendererGaussianSplatStorage::Chunk &chunk = chunks[candidate.index];
-			visible_chunks.push_back({ storage->gaussian_splat_get_first_splat(gaussian_splat, candidate.index), chunk.splat_count, weight, storage->gaussian_splat_get_first_sh(gaussian_splat, candidate.index) });
-			total_count += chunk.splat_count;
+			visible_chunks.push_back({ storage->gaussian_splat_get_first_splat(gaussian_splat, candidate.index), chunk.splat_count, weight, storage->gaussian_splat_get_first_sh(gaussian_splat, candidate.index), chunk.first_splat });
+			total_count += candidate.splat_count;
+			for (int k = 0; k < 2; k++) {
+				const GaussianSplatStorage::BakedLight *baked_light = batch.baked_lights[k];
+				if (!baked_light) {
+					continue;
+				}
+				const float light_weight = weight * (k == 0 ? 1.0f - batch.baked_light_blend : batch.baked_light_blend);
+				const uint32_t sh_words = RendererGaussianSplatStorage::get_sh_stride(baked_light->sh_degree) / sizeof(uint32_t);
+				for (uint32_t l = _find_light_chunk(baked_light->chunks, candidate.index); l < baked_light->chunks.size() && baked_light->chunks[l].chunk == candidate.index; l++) {
+					const RendererGaussianSplatStorage::BakedLightChunk &light_chunk = baked_light->chunks[l];
+					visible_light_chunks[k].push_back({ light_chunk.first_splat, light_chunk.splat_count, light_weight, light_chunk.first_splat * sh_words, baked_light->splat_count + light_chunk.first_splat });
+					light_chunk_count++;
+				}
+			}
 			for (uint32_t k = 0; k < lights.size(); k++) {
 				light_reaches[k] = light_reaches[k] || lights[k].is_directional || light_aabbs[k].intersects(chunk.get_aabb());
 			}
 		}
-		batch.chunk_count = visible_chunks.size() - batch.first_chunk;
+		if (visible_chunks.size() > first_chunk) {
+			chunk_ranges.push_back({ i, first_chunk, visible_chunks.size() - first_chunk, nullptr });
+		}
+		for (int j = 0; j < 2; j++) {
+			if (!visible_light_chunks[j].is_empty()) {
+				chunk_ranges.push_back({ i, visible_chunks.size(), visible_light_chunks[j].size(), batch.baked_lights[j] });
+				for (const VisibleChunk &chunk : visible_light_chunks[j]) {
+					visible_chunks.push_back(chunk);
+				}
+			}
+		}
 
 		LightingSettings settings = {};
-		const bool has_paint = gaussian_splat->has_paint;
-		if (has_paint) {
+		if (batch.baked_lights[0] || batch.baked_lights[1]) {
 			// Baked in too.
 			batch.captured_light = Color(1, 1, 1);
-			settings.has_baked_light = 1;
-			settings.use_baked_normals = gaussian_splat->paint_has_normals;
 		} else {
 			batch.captured_light = instance->captured_light;
 		}
+		settings.has_baked_light = batch.has_baked_light;
+		settings.use_baked_normals = (batch.baked_lights[0] && batch.baked_lights[0]->has_normals) || (batch.baked_lights[1] && batch.baked_lights[1]->has_normals);
 		settings.layer_mask = instance->layer_mask;
 		settings.captured_light[0] = batch.captured_light.r;
 		settings.captured_light[1] = batch.captured_light.g;
 		settings.captured_light[2] = batch.captured_light.b;
 		for (uint32_t j = 0; j < lights.size(); j++) {
 			const Light &light = lights[j];
-			if ((light.cull_mask & settings.layer_mask) && !(light.is_static && has_paint) && light_reaches[j]) {
+			if ((light.cull_mask & settings.layer_mask) && !(light.is_static && batch.has_baked_light) && light_reaches[j]) {
 				settings.scene_light_energy = instance->scene_light_energy;
 				settings.surface_shading = instance->surface_shading;
 				break;
 			}
 		}
 		use_lighting = use_lighting || settings.scene_light_energy > 0.0f;
-		use_paint = use_paint || (has_paint && settings.scene_light_energy > 0.0f);
+		use_paint = use_paint || (batch.has_baked_light && settings.scene_light_energy > 0.0f);
 		use_estimated_normals = use_estimated_normals || (settings.scene_light_energy > 0.0f && settings.surface_shading > 0.0f && !settings.use_baked_normals);
 		while (batch.lighting_index < lighting_settings.size() && memcmp(&lighting_settings[batch.lighting_index], &settings, sizeof(LightingSettings)) != 0) {
 			batch.lighting_index++;
@@ -683,12 +753,37 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, project.pipelines[lighting_mode]);
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, project_uniform_set, 0);
 
-	for (const Batch &batch : batches) {
-		if (batch.chunk_count == 0) {
-			continue;
+	const RID empty_buffer = MeshStorage::get_singleton()->get_default_rd_storage_buffer();
+	for (const ChunkRange &range : chunk_ranges) {
+		const Batch &batch = batches[range.batch];
+		RID splat_buffer;
+		RID sh_buffer;
+		RID paint_buffers[2] = { empty_buffer, empty_buffer };
+		uint32_t paint_flags = 0;
+		if (range.baked_light) {
+			splat_buffer = range.baked_light->splat_buffer;
+			sh_buffer = range.baked_light->sh_buffer;
+			paint_buffers[0] = range.baked_light->paint_buffer;
+			paint_flags = PAINT_FLAG_BAKED_LIGHT;
+		} else {
+			splat_buffer = storage->gaussian_splat_get_splat_buffer(batch.gaussian_splat);
+			sh_buffer = storage->gaussian_splat_get_sh_buffer(batch.gaussian_splat);
+			if (batch.baked_lights[0]) {
+				paint_buffers[0] = batch.baked_lights[0]->paint_buffer;
+				paint_flags |= PAINT_FLAG_BAKED_LIGHT;
+			}
+			if (batch.baked_lights[1]) {
+				paint_buffers[1] = batch.baked_lights[1]->paint_buffer;
+				paint_flags |= PAINT_FLAG_SECOND_BAKED_LIGHT;
+			}
+			if (batch.baked_light_blend > 0.0f) {
+				paint_flags |= PAINT_FLAG_BLEND;
+			}
 		}
-		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, storage->gaussian_splat_get_splat_buffer(batch.gaussian_splat));
-		RD::Uniform u_sh(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, storage->gaussian_splat_get_sh_buffer(batch.gaussian_splat));
+		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, splat_buffer);
+		RD::Uniform u_sh(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, sh_buffer);
+		RD::Uniform u_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, paint_buffers[0]);
+		RD::Uniform u_second_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, paint_buffers[1]);
 
 		const Vector3 camera_position = batch.model_view.affine_inverse().origin;
 
@@ -697,25 +792,22 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		push_constant.camera_position[0] = camera_position.x;
 		push_constant.camera_position[1] = camera_position.y;
 		push_constant.camera_position[2] = camera_position.z;
-		push_constant.first_chunk = batch.first_chunk;
+		push_constant.first_chunk = range.first_chunk;
 		push_constant.sh_degree = batch.gaussian_splat->sh_degree;
 		push_constant.sh_stride = RendererGaussianSplatStorage::get_sh_stride(batch.gaussian_splat->sh_degree) / sizeof(uint32_t);
 		push_constant.lighting_index = batch.lighting_index;
-		push_constant.has_paint = batch.gaussian_splat->has_paint;
+		push_constant.paint_flags = paint_flags;
+		push_constant.baked_light_blend = batch.baked_light_blend;
 		push_constant.captured_light[0] = use_lighting ? 1.0f : batch.captured_light.r;
 		push_constant.captured_light[1] = use_lighting ? 1.0f : batch.captured_light.g;
 		push_constant.captured_light[2] = use_lighting ? 1.0f : batch.captured_light.b;
-
-		RID splat_uniform_set;
-		if (use_paint) {
-			RD::Uniform u_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, push_constant.has_paint ? storage->gaussian_splat_get_paint_buffer(batch.gaussian_splat) : MeshStorage::get_singleton()->get_default_rd_storage_buffer());
-			splat_uniform_set = uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_paint);
-		} else {
-			splat_uniform_set = uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh);
+		for (int i = 0; i < 3; i++) {
+			push_constant.captured_tint[i] = Math::pow(MAX(batch.instance->captured_light[i], 0.0f), 1.0f / 2.4f);
 		}
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, splat_uniform_set, 1);
+
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_paint, u_second_paint), 1);
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ProjectPushConstant));
-		RD::get_singleton()->compute_list_dispatch(compute_list, batch.chunk_count, 1, 1);
+		RD::get_singleton()->compute_list_dispatch(compute_list, range.chunk_count, 1, 1);
 	}
 
 	// Now that the number of visible splats is known, prepare the dispatches that depend on it.

@@ -46,6 +46,7 @@ struct VisibleChunk {
 	uint splat_count;
 	float weight; // Below 1 while fading to another level of detail, which is drawn at the same time.
 	uint first_sh; // In 32-bit words.
+	uint first_paint;
 };
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer VisibleChunks {
@@ -70,13 +71,16 @@ layout(set = 1, binding = 1, std430) restrict readonly buffer SphericalHarmonics
 }
 spherical_harmonics;
 
-#ifdef USE_PAINT
-// See RendererGaussianSplatStorage::PackedPaint. This is only a dummy if the splats don't have it.
+// See RendererGaussianSplatStorage::PackedPaint. These are only dummies if they aren't needed.
 layout(set = 1, binding = 2, std430) restrict readonly buffer Paint {
 	uvec2 data[];
 }
 paint;
-#endif
+
+layout(set = 1, binding = 3, std430) restrict readonly buffer SecondPaint {
+	uvec2 data[];
+}
+second_paint;
 
 layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
@@ -85,11 +89,21 @@ layout(push_constant, std430) uniform Params {
 	uint sh_degree;
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
-	bool has_paint;
+	uint paint_flags;
 	vec3 captured_light; // Only without lighting, which applies it for each pixel.
-	float pad2;
+	float baked_light_blend; // How much of the second baked light there is.
+	vec3 captured_tint;
+	float pad;
 }
 params;
+
+// Must match GaussianSplats::PaintFlags.
+#define PAINT_BAKED_LIGHT 1u
+#define PAINT_SECOND_BAKED_LIGHT 2u
+#define PAINT_BLEND 4u
+
+// Must match RendererGaussianSplatStorage::PAINT_REPLACED_BIT.
+#define PAINT_REPLACED_BIT (1u << 30)
 
 // The shape of splats is projected as if their center wasn't farther out than this, in NDC. The linear
 // approximation breaks down at grazing angles, and would stretch them over the whole screen. Dropping
@@ -190,9 +204,38 @@ void main() {
 	Splat splat = splats.data[index];
 	vec2 scale_z_opacity = unpackUnorm2x16(splat.scale_z_opacity);
 	float opacity = scale_z_opacity.y;
-	if (chunk.weight < 1.0) {
+	float weight = chunk.weight;
+
+	// If the baked light replaces this splat by others, they are in another chunk.
+	uint paint_index = chunk.first_paint + gl_LocalInvocationIndex;
+	uvec2 splat_paint = uvec2(0);
+	vec3 tint = vec3(1.0);
+	if ((params.paint_flags & PAINT_BAKED_LIGHT) != 0) {
+		splat_paint = paint.data[paint_index];
+		tint = unpack_tint(splat_paint.x);
+	}
+	if ((params.paint_flags & PAINT_BLEND) != 0) {
+		if ((params.paint_flags & PAINT_BAKED_LIGHT) == 0) {
+			tint = params.captured_tint;
+		}
+		uvec2 other_paint = uvec2(0);
+		vec3 other_tint = params.captured_tint;
+		if ((params.paint_flags & PAINT_SECOND_BAKED_LIGHT) != 0) {
+			other_paint = second_paint.data[paint_index];
+			other_tint = unpack_tint(other_paint.x);
+		}
+		float amount = (splat_paint.x & PAINT_REPLACED_BIT) != 0 ? 0.0 : 1.0 - params.baked_light_blend;
+		float other_amount = (other_paint.x & PAINT_REPLACED_BIT) != 0 ? 0.0 : params.baked_light_blend;
+		weight *= amount + other_amount;
+		tint = pow(mix(pow(tint, vec3(2.4)), pow(other_tint, vec3(2.4)), other_amount / max(amount + other_amount, 0.0001)), vec3(1.0 / 2.4));
+		splat_paint.y = splat_paint.y != 0 ? splat_paint.y : other_paint.y;
+	} else if ((splat_paint.x & PAINT_REPLACED_BIT) != 0) {
+		return;
+	}
+
+	if (weight < 1.0) {
 		// The same as part of that many layers.
-		opacity = 1.0 - pow(1.0 - min(opacity, 0.9999), chunk.weight);
+		opacity = 1.0 - pow(1.0 - min(opacity, 0.9999), weight);
 	}
 	if (opacity <= MIN_ALPHA) {
 		return;
@@ -265,13 +308,10 @@ void main() {
 	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
 	vec3 color = evaluate_color(chunk.first_sh + gl_LocalInvocationIndex * params.sh_stride, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
 
-#ifdef USE_PAINT
-	vec3 original_color = color;
-	if (params.has_paint) {
-		original_color = (color + 0.055) / unpack_tint(paint.data[index].x) - 0.055;
+	vec3 original_color = max(color, vec3(0.0));
+	if (params.paint_flags != 0) {
+		color = (color + 0.055) * tint - 0.055;
 	}
-	original_color = max(original_color, vec3(0.0));
-#endif
 	color = max(color, vec3(0.0));
 
 	// Light that doesn't depend on the pixel is applied here. The curve of sRGB is a power of a linear
@@ -293,7 +333,7 @@ void main() {
 	SplatSurface surface;
 	surface.slope = packHalf2x16(slope * (SLOPE_SCALE / view_distance));
 #ifdef USE_PAINT
-	uint baked_normal = params.has_paint ? paint.data[index].y : 0;
+	uint baked_normal = splat_paint.y;
 	surface.normal = 0;
 	if (baked_normal != 0) {
 		vec3 normal = unpack_normal(baked_normal);
