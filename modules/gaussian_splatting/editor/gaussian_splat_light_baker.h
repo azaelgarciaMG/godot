@@ -141,8 +141,8 @@ private:
 	static constexpr float VOTE_DISTANCE = 0.05f;
 	static constexpr float VOTE_DEVIATION = 0.02f;
 	static constexpr int VOTE_ROUNDS = 3;
-	// Splats are split if their color would change by more than this along one standard deviation.
-	static constexpr float MAX_TINT_STEP = 0.05f;
+	// Splats are split if their color would change by more than this along one standard deviation. Shadows of dim lights need it this low.
+	static constexpr float MAX_TINT_STEP = 0.02f;
 	static constexpr float MAX_SPLIT_GROWTH = 0.12f; // Of the number of splats. The cost of rendering them grows about as much.
 	static constexpr int MAX_SPLIT_PASSES = 8;
 
