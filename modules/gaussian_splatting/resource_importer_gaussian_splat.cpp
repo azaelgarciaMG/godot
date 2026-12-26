@@ -58,7 +58,7 @@ String ResourceImporterGaussianSplat::get_resource_type() const {
 }
 
 int ResourceImporterGaussianSplat::get_format_version() const {
-	return 3; // Increase when changing the layout described in `RendererGaussianSplatStorage`.
+	return 4; // Increase when changing the layout described in `RendererGaussianSplatStorage` or `GaussianSplatFile`.
 }
 
 void ResourceImporterGaussianSplat::get_import_options(const String &p_path, List<ImportOption> *r_options, int p_preset) const {

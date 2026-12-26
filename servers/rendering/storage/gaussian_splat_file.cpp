@@ -31,7 +31,9 @@
 #include "gaussian_splat_file.h"
 
 #include "core/io/file_access_pack.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/hashfuncs.h"
+#include "servers/rendering/storage/gaussian_splat_packing.h"
 
 Ref<FileAccess> GaussianSplatFile::_open(const String &p_path, Header &r_header, Error &r_error) {
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::READ, &r_error);
@@ -39,7 +41,7 @@ Ref<FileAccess> GaussianSplatFile::_open(const String &p_path, Header &r_header,
 		return file;
 	}
 	r_error = ERR_FILE_UNRECOGNIZED;
-	if (file->get_buffer(reinterpret_cast<uint8_t *>(&r_header), sizeof(Header)) != sizeof(Header) || r_header.magic != MAGIC || r_header.version != FORMAT_VERSION) {
+	if (file->get_buffer(reinterpret_cast<uint8_t *>(&r_header), sizeof(Header)) != sizeof(Header) || r_header.magic != MAGIC || (r_header.version != VERSION_PLAIN && r_header.version != VERSION_PACKED)) {
 		return Ref<FileAccess>();
 	}
 	r_error = OK;
@@ -47,11 +49,16 @@ Ref<FileAccess> GaussianSplatFile::_open(const String &p_path, Header &r_header,
 }
 
 uint64_t GaussianSplatFile::_get_data_offset(const Header &p_header) {
-	const uint64_t end = sizeof(Header) + uint64_t(p_header.settings_size) + uint64_t(p_header.chunk_count) * sizeof(Chunk);
+	const uint64_t chunk_size = sizeof(Chunk) + (p_header.version == VERSION_PACKED ? sizeof(uint32_t) : 0);
+	const uint64_t end = sizeof(Header) + uint64_t(p_header.settings_size) + uint64_t(p_header.chunk_count) * chunk_size;
 	return Math::division_round_up(end, uint64_t(DATA_ALIGNMENT)) * DATA_ALIGNMENT;
 }
 
-Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, ResourceUID::ID p_uid) {
+bool GaussianSplatFile::_is_same(const Header &p_header) const {
+	return p_header.content_hash == content_hash && p_header.version == version && p_header.packed_hash == packed_hash;
+}
+
+Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, ResourceUID::ID p_uid, uint32_t p_content_hash) {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
 
 	ERR_FAIL_COND_V(p_info.sh_degree < 0 || p_info.sh_degree > RendererGaussianSplatStorage::MAX_SH_DEGREE, ERR_INVALID_PARAMETER);
@@ -72,6 +79,7 @@ Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Ve
 	uint64_t chunk_end = 0;
 	for (const Chunk &chunk : chunks) {
 		ERR_FAIL_COND_V_MSG(chunk.first_splat != chunk_end, ERR_INVALID_DATA, "Can't save Gaussian splats with chunks that aren't in the same order.");
+		ERR_FAIL_COND_V(chunk.splat_count > RendererGaussianSplatStorage::CHUNK_SPLATS, ERR_INVALID_DATA);
 		chunk_end += chunk.splat_count;
 	}
 	ERR_FAIL_COND_V(chunk_end != count, ERR_INVALID_DATA);
@@ -92,24 +100,32 @@ Error GaussianSplatFile::save(const String &p_path, const Info &p_info, const Ve
 	ERR_FAIL_COND_V_MSG(file.is_null(), err, vformat("Cannot save file \"%s\".", p_path));
 	file->store_buffer(reinterpret_cast<const uint8_t *>(&header), sizeof(Header));
 	file->store_buffer(reinterpret_cast<const uint8_t *>(chunks.ptr()), uint64_t(chunks.size()) * sizeof(Chunk));
-	while (file->get_position() < _get_data_offset(header)) {
-		file->store_8(0);
-	}
 
 	uint32_t hash = HASH_MURMUR3_SEED;
-	const auto store = [&](const uint8_t *p_data, uint32_t p_size) {
+	const auto add_to_hash = [&](const uint8_t *p_data, uint32_t p_size) {
 		if (p_size > 0) {
-			file->store_buffer(p_data, p_size);
 			hash = hash_murmur3_buffer(p_data, p_size, hash);
 		}
 	};
+	LocalVector<uint8_t> packed;
+	LocalVector<uint32_t> packed_sizes;
 	for (const Chunk &chunk : chunks) {
-		store(reinterpret_cast<const uint8_t *>(splats + chunk.first_splat), chunk.splat_count * sizeof(PackedSplat));
-		store(p_sh.ptr() + uint64_t(chunk.first_splat) * sh_stride, chunk.splat_count * sh_stride);
+		const uint8_t *chunk_sh = p_sh.ptr() + uint64_t(chunk.first_splat) * sh_stride;
+		add_to_hash(reinterpret_cast<const uint8_t *>(splats + chunk.first_splat), chunk.splat_count * sizeof(PackedSplat));
+		add_to_hash(chunk_sh, chunk.splat_count * sh_stride);
+		const uint32_t begin = packed.size();
+		GaussianSplatPacking::pack_chunk(splats + chunk.first_splat, chunk_sh, chunk.splat_count, p_info.sh_degree, packed);
+		packed_sizes.push_back(packed.size() - begin);
+		header.packed_hash = hash_murmur3_buffer(packed.ptr() + begin, packed.size() - begin, header.packed_hash);
 	}
+	file->store_buffer(reinterpret_cast<const uint8_t *>(packed_sizes.ptr()), uint64_t(packed_sizes.size()) * sizeof(uint32_t));
+	while (file->get_position() < _get_data_offset(header)) {
+		file->store_8(0);
+	}
+	file->store_buffer(packed.ptr(), packed.size());
 
 	// Now it's complete.
-	header.content_hash = MAX(hash, 1u);
+	header.content_hash = p_content_hash != 0 ? p_content_hash : MAX(hash, 1u);
 	file->seek(0);
 	file->store_buffer(reinterpret_cast<const uint8_t *>(&header), sizeof(Header));
 	err = file->get_error();
@@ -126,6 +142,8 @@ Error GaussianSplatFile::_load(const String &p_path) {
 
 	path = p_path;
 	content_hash = header.content_hash;
+	version = header.version;
+	packed_hash = header.packed_hash;
 	info.splat_count = header.splat_count;
 	info.packed_splat_count = header.packed_splat_count;
 	info.sh_degree = header.sh_degree;
@@ -133,7 +151,9 @@ Error GaussianSplatFile::_load(const String &p_path) {
 	info.aabb.size = Vector3(header.aabb_size[0], header.aabb_size[1], header.aabb_size[2]);
 	splat_size = sizeof(RendererGaussianSplatStorage::PackedSplat) + get_sh_stride();
 	data_offset = _get_data_offset(header);
-	ERR_FAIL_COND_V_MSG(file->get_length() < data_offset + uint64_t(header.packed_splat_count) * splat_size, ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt, as it's too small.", p_path));
+	const uint64_t length = file->get_length();
+	const bool is_packed = version == VERSION_PACKED;
+	ERR_FAIL_COND_V_MSG(length < data_offset + (is_packed ? 0 : uint64_t(header.packed_splat_count) * splat_size), ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt, as it's too small.", p_path));
 
 	file->seek(sizeof(Header) + uint64_t(header.settings_size));
 	chunks.resize(header.chunk_count);
@@ -147,6 +167,20 @@ Error GaussianSplatFile::_load(const String &p_path) {
 		chunk_end += chunk.splat_count;
 	}
 	ERR_FAIL_COND_V_MSG(chunk_end != info.packed_splat_count, ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt.", p_path));
+
+	if (is_packed) {
+		LocalVector<uint32_t> packed_sizes;
+		packed_sizes.resize(chunks.size());
+		const uint64_t sizes_size = uint64_t(chunks.size()) * sizeof(uint32_t);
+		ERR_FAIL_COND_V(file->get_buffer(reinterpret_cast<uint8_t *>(packed_sizes.ptr()), sizes_size) != sizes_size, ERR_FILE_CORRUPT);
+		packed_offsets.resize(chunks.size());
+		uint64_t packed_end = 0;
+		for (uint32_t i = 0; i < chunks.size(); i++) {
+			packed_end += packed_sizes[i];
+			packed_offsets[i] = packed_end;
+		}
+		ERR_FAIL_COND_V_MSG(length < data_offset + packed_end, ERR_FILE_CORRUPT, vformat("The file \"%s\" is corrupt, as it's too small.", p_path));
+	}
 
 	// Files in packs can't change, and those that are encrypted are read as a whole each time they are opened. Others are
 	// closed, so that the editor can replace them.
@@ -200,28 +234,51 @@ Error GaussianSplatFile::read_chunks(uint32_t p_first_chunk, uint32_t p_chunk_co
 	}
 	ERR_FAIL_COND_V(p_first_chunk >= chunks.size() || p_chunk_count > chunks.size() - p_first_chunk, ERR_INVALID_PARAMETER);
 
-	MutexLock lock(mutex);
-	Ref<FileAccess> file = packed_file;
-	if (file.is_null()) {
-		Header header;
-		Error err = OK;
-		file = _open(path, header, err);
+	LocalVector<uint8_t> packed;
+	const uint64_t size = get_chunks_size(p_first_chunk, p_chunk_count);
+	const uint64_t packed_begin = version == VERSION_PACKED && p_first_chunk > 0 ? packed_offsets[p_first_chunk - 1] : 0;
+	{
+		MutexLock lock(mutex);
+		Ref<FileAccess> file = packed_file;
 		if (file.is_null()) {
-			return err;
+			Header header;
+			Error err = OK;
+			file = _open(path, header, err);
+			if (file.is_null()) {
+				return err;
+			}
+			if (!_is_same(header)) {
+				return ERR_FILE_UNRECOGNIZED;
+			}
 		}
-		if (header.content_hash != content_hash) {
-			return ERR_FILE_UNRECOGNIZED;
+		if (version == VERSION_PLAIN) {
+			file->seek(data_offset + uint64_t(chunks[p_first_chunk].first_splat) * splat_size);
+			return file->get_buffer(r_data, size) == size ? OK : ERR_FILE_CANT_READ;
+		}
+		packed.resize(packed_offsets[p_first_chunk + p_chunk_count - 1] - packed_begin);
+		file->seek(data_offset + packed_begin);
+		if (file->get_buffer(packed.ptr(), packed.size()) != packed.size()) {
+			return ERR_FILE_CANT_READ;
 		}
 	}
-	const uint64_t size = get_chunks_size(p_first_chunk, p_chunk_count);
-	file->seek(data_offset + uint64_t(chunks[p_first_chunk].first_splat) * splat_size);
-	return file->get_buffer(r_data, size) == size ? OK : ERR_FILE_CANT_READ;
+
+	uint64_t begin = 0;
+	for (uint32_t i = p_first_chunk; i < p_first_chunk + p_chunk_count; i++) {
+		const uint64_t end = packed_offsets[i] - packed_begin;
+		RendererGaussianSplatStorage::PackedSplat *splats = reinterpret_cast<RendererGaussianSplatStorage::PackedSplat *>(r_data);
+		if (!GaussianSplatPacking::unpack_chunk(packed.ptr() + begin, end - begin, chunks[i].splat_count, info.sh_degree, splats, r_data + chunks[i].splat_count * sizeof(RendererGaussianSplatStorage::PackedSplat))) {
+			return ERR_FILE_CORRUPT;
+		}
+		r_data += uint64_t(chunks[i].splat_count) * splat_size;
+		begin = end;
+	}
+	return OK;
 }
 
 bool GaussianSplatFile::is_replaced() const {
 	Header header;
 	Error err = OK;
-	return packed_file.is_null() && (_open(path, header, err).is_null() || header.content_hash != content_hash);
+	return packed_file.is_null() && (_open(path, header, err).is_null() || !_is_same(header));
 }
 
 Error GaussianSplatFile::read_all(Vector<uint8_t> &r_splats, Vector<uint8_t> &r_sh, Vector<uint8_t> &r_chunks) {
@@ -265,6 +322,27 @@ Error GaussianSplatFile::read_all(Vector<uint8_t> &r_splats, Vector<uint8_t> &r_
 	return OK;
 }
 
+void GaussianSplatFile::_read_preloaded_part(uint32_t p_part, SafeFlag *r_failed) {
+	const uint32_t first = first_preloaded_chunk + p_part * CHUNKS_PER_PRELOADED_PART;
+	const uint32_t count = MIN(CHUNKS_PER_PRELOADED_PART, chunks.size() - first);
+	if (read_chunks(first, count, preloaded_data.ptr() + get_chunks_size(first_preloaded_chunk, first - first_preloaded_chunk)) != OK) {
+		r_failed->set();
+	}
+}
+
+Error GaussianSplatFile::_read_preloaded_data() {
+	const uint32_t count = chunks.size() - first_preloaded_chunk;
+	if (version == VERSION_PLAIN || count <= CHUNKS_PER_PRELOADED_PART) {
+		return read_chunks(first_preloaded_chunk, count, preloaded_data.ptr());
+	}
+	// Unpacking takes longer than reading.
+	SafeFlag failed;
+	const int part_count = Math::division_round_up(count, CHUNKS_PER_PRELOADED_PART);
+	const WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &GaussianSplatFile::_read_preloaded_part, &failed, part_count, -1, true, "GaussianSplatPreload");
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	return failed.is_set() ? ERR_FILE_CANT_READ : OK;
+}
+
 Error GaussianSplatFile::preload(uint64_t p_max_size) {
 	uint32_t first = chunks.size();
 	while (first > 0 && get_chunks_size(first - 1, chunks.size() - first + 1) <= p_max_size) {
@@ -279,7 +357,7 @@ Error GaussianSplatFile::preload(uint64_t p_max_size) {
 	const uint64_t size = get_chunks_size(first, chunks.size() - first);
 	ERR_FAIL_COND_V_MSG(size > UINT32_MAX, ERR_OUT_OF_MEMORY, vformat("The Gaussian splats in \"%s\" have too few levels of detail to be streamed.", path));
 	preloaded_data.resize(size);
-	const Error err = read_chunks(first, chunks.size() - first, preloaded_data.ptr());
+	const Error err = _read_preloaded_data();
 	if (err != OK) {
 		preloaded_data.reset();
 		first_preloaded_chunk = chunks.size();

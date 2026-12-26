@@ -37,6 +37,7 @@
 #include "core/io/resource_saver.h"
 #include "core/math/random_number_generator.h"
 #include "scene/resources/3d/gaussian_splat_data.h"
+#include "servers/rendering/storage/gaussian_splat_packing.h"
 #include "servers/rendering/storage/gaussian_splat_streaming.h"
 #include "tests/test_macros.h"
 #include "tests/test_utils.h"
@@ -50,7 +51,9 @@ using Chunk = Storage::Chunk;
 static constexpr int SH_DEGREE = 1;
 
 // Of the header of the file.
+static constexpr int VERSION_OFFSET = 4;
 static constexpr int FLAGS_OFFSET = 20;
+static constexpr int PACKED_HASH_OFFSET = 68;
 static constexpr int HEADER_SIZE = 72;
 
 // A flat square of 10 m, with levels of detail.
@@ -76,7 +79,10 @@ static GaussianSplatData::PackedData create_splats(uint32_t p_count, AABB &r_aab
 		splat.opacity = UINT16_MAX;
 		splat.sh_scale = Math::make_half_float(1.0f);
 		splats_write[i] = splat;
-		memset(sh.ptrw() + i * sh_stride, i % 200, sh_stride);
+		// There are 9 coefficients of 4 bits, and nothing behind them.
+		memset(sh.ptrw() + i * sh_stride, 0, sh_stride);
+		memset(sh.ptrw() + i * sh_stride, i % 200, 4);
+		sh.write[i * sh_stride + 4] = i % 15;
 	}
 
 	GaussianSplatLOD lod;
@@ -84,6 +90,30 @@ static GaussianSplatData::PackedData create_splats(uint32_t p_count, AABB &r_aab
 	r_aabb = lod.get_aabb();
 	return { lod.get_splats(), lod.get_sh(), lod.get_chunks() };
 }
+
+// How far the splats can be from the original ones after packing them.
+static bool are_similar(const Vector<uint8_t> &p_a, const Vector<uint8_t> &p_b, float p_max_distance) {
+	if (p_a.size() != p_b.size()) {
+		return false;
+	}
+	const PackedSplat *a = reinterpret_cast<const PackedSplat *>(p_a.ptr());
+	const PackedSplat *b = reinterpret_cast<const PackedSplat *>(p_b.ptr());
+	for (uint32_t i = 0; i < p_a.size() / sizeof(PackedSplat); i++) {
+		bool is_similar = a[i].rotation == b[i].rotation && Math::abs(a[i].opacity - b[i].opacity) <= 129;
+		for (int j = 0; j < 3; j++) {
+			is_similar = is_similar && Math::abs(a[i].position[j] - b[i].position[j]) <= p_max_distance;
+			is_similar = is_similar && Math::abs(a[i].scale[j] - b[i].scale[j]) <= 8;
+			is_similar = is_similar && Math::abs(Math::half_to_float(a[i].color[j]) - Math::half_to_float(b[i].color[j])) <= 0.0041f;
+		}
+		const float sh_scale = Math::half_to_float(a[i].sh_scale);
+		if (!is_similar || Math::abs(sh_scale - Math::half_to_float(b[i].sh_scale)) > sh_scale * 0.02f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static constexpr float MAX_DISTANCE = 0.03f / 512.0f * 1.02f; // Half a step, see GaussianSplatPacking.
 
 static Ref<GaussianSplatFile> create_file(const String &p_path, uint32_t p_count, const GaussianSplatData::PackedData &p_data, const AABB &p_aabb) {
 	GaussianSplatFile::Info info;
@@ -96,21 +126,54 @@ static Ref<GaussianSplatFile> create_file(const String &p_path, uint32_t p_count
 	return file;
 }
 
+// Replaces a file with one of the first version, where splats weren't packed. All that differs is what comes after the header.
+static void store_plain_file(const String &p_path, const GaussianSplatData::PackedData &p_data) {
+	Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(p_path).slice(0, HEADER_SIZE);
+	uint8_t *header = bytes.ptrw();
+	encode_uint32(1, header + VERSION_OFFSET);
+	encode_uint32(0, header + PACKED_HASH_OFFSET);
+	bytes.append_array(p_data.chunks);
+	while (bytes.size() % 16 != 0) {
+		bytes.push_back(0);
+	}
+	const uint32_t sh_stride = Storage::get_sh_stride(SH_DEGREE);
+	const Chunk *chunks = reinterpret_cast<const Chunk *>(p_data.chunks.ptr());
+	for (uint32_t i = 0; i < p_data.chunks.size() / sizeof(Chunk); i++) {
+		const uint32_t end = chunks[i].first_splat + chunks[i].splat_count;
+		bytes.append_array(p_data.splats.slice(chunks[i].first_splat * sizeof(PackedSplat), end * sizeof(PackedSplat)));
+		bytes.append_array(p_data.sh.slice(chunks[i].first_splat * sh_stride, end * sh_stride));
+	}
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE);
+	REQUIRE(file.is_valid());
+	file->store_buffer(bytes);
+}
+
 TEST_CASE("[GaussianSplatting] Read splats from a file in parts") {
 	const String path = TestUtils::get_temp_path("parts.gsplat");
 	constexpr uint32_t COUNT = 256 * 11 + 7;
 	AABB aabb;
 	const GaussianSplatData::PackedData data = create_splats(COUNT, aabb);
-	const Ref<GaussianSplatFile> file = create_file(path, COUNT, data, aabb);
+	Ref<GaussianSplatFile> file = create_file(path, COUNT, data, aabb);
+	GaussianSplatData::PackedData all;
+	SUBCASE("Packed") {
+		REQUIRE(file->read_all(all.splats, all.sh, all.chunks) == OK);
+		CHECK(are_similar(data.splats.slice(0, COUNT * sizeof(PackedSplat)), all.splats.slice(0, COUNT * sizeof(PackedSplat)), MAX_DISTANCE));
+		CHECK(are_similar(data.splats, all.splats, 0.01f)); // The other levels have larger splats.
+		CHECK(FileAccess::get_size(path) < int64_t(data.splats.size() + data.sh.size()) * 2 / 3);
+	}
+	SUBCASE("Not packed") {
+		store_plain_file(path, data);
+		CHECK(file->is_replaced());
+		file = GaussianSplatFile::open(path);
+		REQUIRE(file.is_valid());
+		REQUIRE(file->read_all(all.splats, all.sh, all.chunks) == OK);
+		CHECK(all.splats == data.splats);
+	}
+	CHECK(all.sh == data.sh);
+	CHECK(all.chunks == data.chunks);
 	CHECK(file->get_info().splat_count == COUNT);
 	CHECK(file->get_info().packed_splat_count == data.splats.size() / sizeof(PackedSplat));
 	CHECK(file->get_info().aabb.is_equal_approx(aabb));
-
-	GaussianSplatData::PackedData all;
-	REQUIRE(file->read_all(all.splats, all.sh, all.chunks) == OK);
-	CHECK(all.splats == data.splats);
-	CHECK(all.sh == data.sh);
-	CHECK(all.chunks == data.chunks);
 
 	// Everything of each chunk is together.
 	const LocalVector<Chunk> &chunks = file->get_chunks();
@@ -119,7 +182,7 @@ TEST_CASE("[GaussianSplatting] Read splats from a file in parts") {
 	read.resize(file->get_chunks_size(3, 2));
 	REQUIRE(file->read_chunks(3, 2, read.ptr()) == OK);
 	const uint8_t *second = read.ptr() + file->get_chunks_size(3, 1);
-	CHECK(memcmp(second, data.splats.ptr() + chunks[4].first_splat * sizeof(PackedSplat), chunks[4].splat_count * sizeof(PackedSplat)) == 0);
+	CHECK(memcmp(second, all.splats.ptr() + chunks[4].first_splat * sizeof(PackedSplat), chunks[4].splat_count * sizeof(PackedSplat)) == 0);
 	second += chunks[4].splat_count * sizeof(PackedSplat);
 	CHECK(memcmp(second, data.sh.ptr() + chunks[4].first_splat * sh_stride, chunks[4].splat_count * sh_stride) == 0);
 
@@ -139,6 +202,97 @@ TEST_CASE("[GaussianSplatting] Read splats from a file in parts") {
 	create_file(path, 300, create_splats(300, other_aabb), other_aabb);
 	CHECK(file->is_replaced());
 	CHECK(file->read_chunks(0, 1, read.ptr()) != OK);
+}
+
+TEST_CASE("[GaussianSplatting] Pack splats") {
+	Ref<RandomNumberGenerator> random;
+	random.instantiate();
+	random->set_seed(1);
+	for (int sh_degree = 0; sh_degree <= Storage::MAX_SH_DEGREE; sh_degree++) {
+		for (const uint32_t count : { 1u, 2u, 100u, Storage::CHUNK_SPLATS }) {
+			const uint32_t sh_stride = Storage::get_sh_stride(sh_degree);
+			const int coefficient_count = ((sh_degree + 1) * (sh_degree + 1) - 1) * 3;
+			LocalVector<PackedSplat> splats;
+			LocalVector<uint8_t> sh;
+			splats.resize(count);
+			sh.resize_initialized(count * sh_stride);
+			for (uint32_t i = 0; i < count; i++) {
+				PackedSplat &splat = splats[i];
+				for (int j = 0; j < 3; j++) {
+					splat.position[j] = random->randf_range(-3, 5) + 100.0f;
+					splat.scale[j] = Storage::pack_scale(random->randf_range(0.01, 0.02));
+					splat.color[j] = Math::make_half_float(random->randf_range(-2, 7));
+				}
+				splat.rotation = random->randi();
+				splat.opacity = random->randi() & 0xFFFF;
+				splat.sh_scale = Math::make_half_float(random->randf_range(0.1, 2));
+				for (int j = 0; j < coefficient_count; j++) {
+					sh[i * sh_stride + j / 2] |= (random->randi() % 15) << ((j & 1) * 4);
+				}
+			}
+			LocalVector<PackedSplat> read;
+			LocalVector<uint8_t> read_sh;
+			read.resize(count);
+			read_sh.resize(sh.size());
+			LocalVector<uint8_t> packed;
+			GaussianSplatPacking::pack_chunk(splats.ptr(), sh.ptr(), count, sh_degree, packed);
+			REQUIRE(GaussianSplatPacking::unpack_chunk(packed.ptr(), packed.size(), count, sh_degree, read.ptr(), read_sh.ptr()));
+			const auto to_bytes = [](const LocalVector<PackedSplat> &p_splats) {
+				Vector<uint8_t> bytes;
+				bytes.resize(p_splats.size() * sizeof(PackedSplat));
+				memcpy(bytes.ptrw(), p_splats.ptr(), bytes.size());
+				return bytes;
+			};
+			CHECK(are_similar(to_bytes(splats), to_bytes(read), 0.02f / 512.0f + 0.00002f));
+			CHECK((sh.is_empty() || memcmp(sh.ptr(), read_sh.ptr(), sh.size()) == 0));
+			// Nothing gets lost by doing it again.
+			LocalVector<uint8_t> packed_again;
+			GaussianSplatPacking::pack_chunk(read.ptr(), read_sh.ptr(), count, sh_degree, packed_again);
+			REQUIRE(packed_again.size() == packed.size());
+			LocalVector<PackedSplat> read_again;
+			read_again.resize(count);
+			REQUIRE(GaussianSplatPacking::unpack_chunk(packed_again.ptr(), packed_again.size(), count, sh_degree, read_again.ptr(), read_sh.ptr()));
+			CHECK(are_similar(to_bytes(read), to_bytes(read_again), 0.00002f));
+
+			for (const uint32_t size : { 0u, 10u, packed.size() - 1 }) {
+				CHECK_FALSE(GaussianSplatPacking::unpack_chunk(packed.ptr(), size, count, sh_degree, read.ptr(), read_sh.ptr()));
+			}
+			packed[16] = 255; // The first column can't have that many bits.
+			CHECK_FALSE(GaussianSplatPacking::unpack_chunk(packed.ptr(), packed.size(), count, sh_degree, read.ptr(), read_sh.ptr()));
+		}
+	}
+
+	// The most extreme values.
+	LocalVector<PackedSplat> splats;
+	splats.resize_initialized(4);
+	for (int i = 0; i < 3; i++) {
+		splats[1].position[i] = 1e6f;
+		splats[1].scale[i] = UINT16_MAX;
+		splats[1].color[i] = 0x7BFF;
+		splats[2].color[i] = 0xFBFF;
+		splats[3].color[i] = i == 1 ? 0xFBFF : 0x7E00; // Not a number.
+	}
+	splats[1].rotation = UINT32_MAX;
+	splats[1].opacity = UINT16_MAX;
+	splats[1].sh_scale = 0x7BFF;
+	LocalVector<uint8_t> packed;
+	GaussianSplatPacking::pack_chunk(splats.ptr(), nullptr, splats.size(), 0, packed);
+	LocalVector<PackedSplat> read;
+	read.resize(splats.size());
+	REQUIRE(GaussianSplatPacking::unpack_chunk(packed.ptr(), packed.size(), splats.size(), 0, read.ptr(), nullptr));
+	CHECK(read[0].position[0] == 0.0f);
+	CHECK(read[1].position[0] == doctest::Approx(1e6f));
+	CHECK(read[0].scale[0] == 0);
+	CHECK(read[1].scale[0] == UINT16_MAX);
+	CHECK(read[1].rotation == UINT32_MAX);
+	CHECK(read[0].opacity == 0);
+	CHECK(read[1].opacity == UINT16_MAX);
+	CHECK(read[1].sh_scale == 0x7BFF);
+	for (int i = 0; i < 3; i++) {
+		CHECK(Math::half_to_float(read[1].color[i]) == doctest::Approx(32000.0f));
+		CHECK(Math::half_to_float(read[2].color[i]) == doctest::Approx(-32000.0f));
+	}
+	CHECK(Math::half_to_float(read[3].color[0]) == 0.0f);
 }
 
 TEST_CASE("[SceneTree][GaussianSplatting] Save and load splats as a resource") {
@@ -166,14 +320,15 @@ TEST_CASE("[SceneTree][GaussianSplatting] Save and load splats as a resource") {
 	CHECK(loaded->get_aabb().is_equal_approx(splats->get_aabb()));
 	CHECK(loaded->get_packed_size() == splats->get_packed_size());
 	const GaussianSplatData::PackedData loaded_data = loaded->get_packed_data();
-	CHECK(loaded_data.splats == splats->get_packed_data().splats);
+	const int64_t splats_size = splats->get_splat_count() * sizeof(PackedSplat); // The other levels have larger splats.
+	CHECK(are_similar(splats->get_packed_data().splats.slice(0, splats_size), loaded_data.splats.slice(0, splats_size), MAX_DISTANCE));
 	CHECK(loaded_data.sh == splats->get_packed_data().sh);
 
 	// Replace the file while it's used.
 	REQUIRE(ResourceSaver::save(loaded, path) == OK);
 	const Ref<GaussianSplatData> again = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
 	REQUIRE(again.is_valid());
-	CHECK(again->get_packed_data().splats == loaded_data.splats);
+	CHECK(are_similar(again->get_packed_data().splats, loaded_data.splats, 0.000002f));
 	CHECK(again->get_content_hash() == loaded->get_content_hash());
 
 	// It can also be part of another file.

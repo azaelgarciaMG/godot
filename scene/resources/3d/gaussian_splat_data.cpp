@@ -75,7 +75,7 @@ Error GaussianSplatData::save_file(const String &p_path, ResourceUID::ID p_uid) 
 	info.splat_count = splat_count;
 	info.sh_degree = sh_degree;
 	info.aabb = aabb;
-	return GaussianSplatFile::save(p_path, info, data.splats, data.sh, data.chunks, p_uid);
+	return GaussianSplatFile::save(p_path, info, data.splats, data.sh, data.chunks, p_uid, file.is_valid() ? file->get_content_hash() : 0);
 }
 
 GaussianSplatData::PackedData GaussianSplatData::get_packed_data() const {
