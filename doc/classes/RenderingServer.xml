@@ -5663,7 +5663,13 @@
 		<constant name="VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME" value="2" enum="ViewportRenderInfo">
 			Number of draw calls during this frame.
 		</constant>
-		<constant name="VIEWPORT_RENDER_INFO_MAX" value="3" enum="ViewportRenderInfo">
+		<constant name="VIEWPORT_RENDER_INFO_GAUSSIAN_SPLATS_IN_FRAME" value="3" enum="ViewportRenderInfo">
+			Number of Gaussian splats in view that the GPU has to process, after choosing their level of detail and skipping the groups of splats that are outside of the view. This doesn't depend on how many of them are hidden behind others. Only for [constant VIEWPORT_RENDER_INFO_TYPE_VISIBLE]. See [GaussianSplat3D].
+		</constant>
+		<constant name="VIEWPORT_RENDER_INFO_VISIBLE_GAUSSIAN_SPLATS_IN_FRAME" value="4" enum="ViewportRenderInfo">
+			Number of Gaussian splats that are sorted and drawn in a frame. These are the ones of [constant VIEWPORT_RENDER_INFO_GAUSSIAN_SPLATS_IN_FRAME] that overlap the screen and aren't transparent, even if others hide them. The GPU counts them, so the result is a few frames old.
+		</constant>
+		<constant name="VIEWPORT_RENDER_INFO_MAX" value="5" enum="ViewportRenderInfo">
 			Represents the size of the [enum ViewportRenderInfo] enum.
 		</constant>
 		<constant name="VIEWPORT_RENDER_INFO_TYPE_VISIBLE" value="0" enum="ViewportRenderInfoType">

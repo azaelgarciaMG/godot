@@ -126,23 +126,26 @@ void GaussianSplats::ViewBuffers::update(uint32_t p_splat_count, uint32_t p_chun
 	}
 }
 
-void GaussianSplats::ViewBuffers::read_entry_count() {
-	if (reading_entry_count) {
+void GaussianSplats::ViewBuffers::read_state() {
+	if (reading_state) {
 		return;
 	}
 	// The buffers can be freed before the result arrives, which isn't an error.
-	const Callable callback = callable_mp_static(&ViewBuffers::_entry_count_read).bind(uint64_t(get_instance_id()));
-	reading_entry_count = RD::get_singleton()->buffer_get_data_async(state_buffer, callback, offsetof(State, entry_count), sizeof(uint32_t)) == OK;
+	const Callable callback = callable_mp_static(&ViewBuffers::_state_read).bind(uint64_t(get_instance_id()));
+	reading_state = RD::get_singleton()->buffer_get_data_async(state_buffer, callback, 0, sizeof(State)) == OK;
 }
 
-void GaussianSplats::ViewBuffers::_entry_count_read(const Vector<uint8_t> &p_data, uint64_t p_view_buffers) {
+void GaussianSplats::ViewBuffers::_state_read(const Vector<uint8_t> &p_data, uint64_t p_view_buffers) {
 	ViewBuffers *view_buffers = ObjectDB::get_instance<ViewBuffers>(ObjectID(p_view_buffers));
 	if (view_buffers == nullptr) {
 		return;
 	}
-	view_buffers->reading_entry_count = false;
-	ERR_FAIL_COND(p_data.size() != sizeof(uint32_t));
-	memcpy(&view_buffers->last_entry_count, p_data.ptr(), sizeof(uint32_t));
+	view_buffers->reading_state = false;
+	ERR_FAIL_COND(p_data.size() != sizeof(State));
+	State state;
+	memcpy(&state, p_data.ptr(), sizeof(State));
+	view_buffers->last_entry_count = state.entry_count;
+	view_buffers->last_visible_count = state.visible_count;
 }
 
 void GaussianSplats::ViewBuffers::free_data() {
@@ -710,6 +713,13 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 	const LightingMode lighting_mode = _get_lighting_mode(use_lighting, use_paint);
 	buffers->update(total_count, visible_chunks.size(), size, lighting_mode);
 
+	if (p_render_data->render_info) {
+		int *render_info = p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE];
+		render_info[RSE::VIEWPORT_RENDER_INFO_GAUSSIAN_SPLATS_IN_FRAME] += total_count;
+		// Only known by the GPU, so it's from a few frames ago.
+		render_info[RSE::VIEWPORT_RENDER_INFO_VISIBLE_GAUSSIAN_SPLATS_IN_FRAME] += MIN(buffers->last_visible_count, total_count);
+	}
+
 	ViewUBO view_ubo = {};
 	const Projection projection = scene_data->get_cam_projection();
 	MaterialStorage::store_camera(projection, view_ubo.projection);
@@ -847,7 +857,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 
 	RENDER_TIMESTAMP("Bin Splats");
 	_bin(buffers);
-	buffers->read_entry_count();
+	buffers->read_state();
 
 	RENDER_TIMESTAMP("Draw Splats");
 	if (!render_buffers->has_texture(RB_SCOPE_GAUSSIAN_SPLATS, RB_TEX_COLOR)) {

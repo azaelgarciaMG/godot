@@ -259,9 +259,9 @@ class GaussianSplats {
 		uint32_t chunk_capacity = 0;
 		uint32_t surface_buffer_size = 0;
 		uint32_t offset_capacity = 0;
-		bool reading_entry_count = false;
+		bool reading_state = false;
 
-		static void _entry_count_read(const Vector<uint8_t> &p_data, uint64_t p_view_buffers);
+		static void _state_read(const Vector<uint8_t> &p_data, uint64_t p_view_buffers);
 
 	public:
 		RID view_uniform_buffer;
@@ -280,11 +280,14 @@ class GaussianSplats {
 		uint32_t bin_size = 0;
 		uint32_t level_offsets[SCAN_LEVELS] = {};
 		uint32_t entry_capacity = 0;
+		// Of a recent frame.
 		uint32_t last_entry_count = 0;
+		uint32_t last_visible_count = 0;
 
 		void update(uint32_t p_splat_count, uint32_t p_chunk_count, const Size2i &p_size, LightingMode p_lighting_mode);
-		// Requests the number of entries of this frame, to grow the buffer before it runs out of space.
-		void read_entry_count();
+		// Requests the counters of this frame. The number of entries is needed to grow the buffer before it runs out
+		// of space.
+		void read_state();
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override {}
 		virtual void free_data() override;
