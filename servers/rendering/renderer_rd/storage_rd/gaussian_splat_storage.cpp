@@ -230,12 +230,21 @@ void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light
 	for (uint32_t i = 0; i < p_paint.size() / sizeof(PackedPaint) && !baked_light->has_normals; i++) {
 		baked_light->has_normals = paint[i].normal != 0;
 	}
+	baked_light->tint_levels.resize(p_count);
+	for (int i = 0; i < p_count; i++) {
+		baked_light->tint_levels[i] = get_tint_level(paint[i].tint);
+	}
 }
 
-const GaussianSplatStorage::BakedLight *GaussianSplatStorage::get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat) const {
-	const BakedLight *baked_light = baked_light_owner.get_or_null(p_rid);
+const GaussianSplatStorage::BakedLight *GaussianSplatStorage::get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat) {
+	BakedLight *baked_light = baked_light_owner.get_or_null(p_rid);
 	if (!baked_light || baked_light->splat_count != p_gaussian_splat->count || baked_light->sh_degree != p_gaussian_splat->sh_degree) {
 		return nullptr;
+	}
+	if (!baked_light->tint_levels.is_empty()) {
+		// The chunks aren't known any sooner.
+		baked_light->chunk_brightness = get_chunk_brightness(gaussian_splat_get_chunks(p_gaussian_splat), baked_light->tint_levels);
+		baked_light->tint_levels.reset();
 	}
 	return baked_light;
 }

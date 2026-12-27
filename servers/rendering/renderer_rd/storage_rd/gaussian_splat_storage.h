@@ -66,6 +66,8 @@ public:
 		RID splat_buffer;
 		RID sh_buffer;
 		LocalVector<BakedLightChunk> chunks;
+		LocalVector<uint8_t> tint_levels; // Of the cloud's splats, until the light is used.
+		LocalVector<float> chunk_brightness; // Of the cloud's chunks, once the light is used. See get_chunk_brightness().
 	};
 
 	struct Instance {
@@ -174,7 +176,7 @@ public:
 
 	bool owns_baked_light(RID p_rid) const { return baked_light_owner.owns(p_rid); }
 	// Null if it can't be used for these splats.
-	const BakedLight *get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat) const;
+	const BakedLight *get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat);
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) override;
 	virtual void gaussian_splat_instance_free(RID p_instance) override;

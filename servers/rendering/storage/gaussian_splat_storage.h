@@ -230,6 +230,35 @@ public:
 		return tint;
 	}
 
+	// Only the brightest component, with 8 bits.
+	static uint8_t get_tint_level(uint32_t p_packed) {
+		return MAX(MAX(p_packed & 1023, (p_packed >> 10) & 1023), (p_packed >> 20) & 1023) >> 2;
+	}
+
+	// How bright the baked light of each chunk is, up to 1. Differences between its splats and the original ones are as much
+	// harder to see. Takes the levels of the tints, and is never lower than for the chunks below, like the error.
+	static LocalVector<float> get_chunk_brightness(const LocalVector<Chunk> &p_chunks, const LocalVector<uint8_t> &p_tint_levels) {
+		float squares[256];
+		for (int i = 0; i < 256; i++) {
+			const float tint = Math::pow(2.0f, MIN_LOG_TINT + (i * 4 + 1.5f) / 1023.0f * (MAX_LOG_TINT - MIN_LOG_TINT));
+			squares[i] = tint * tint;
+		}
+		LocalVector<float> brightness;
+		brightness.resize_initialized(p_chunks.size());
+		for (uint32_t i = 0; i < p_chunks.size(); i++) {
+			const Chunk &chunk = p_chunks[i];
+			float sum = 0.0f;
+			for (uint32_t j = 0; j < chunk.splat_count; j++) {
+				sum += squares[p_tint_levels[chunk.first_splat + j]];
+			}
+			brightness[i] = MAX(brightness[i], MIN(Math::sqrt(sum / MAX(chunk.splat_count, 1u)), 1.0f));
+			if (chunk.parent != NO_PARENT) {
+				brightness[chunk.parent] = MAX(brightness[chunk.parent], brightness[i]);
+			}
+		}
+		return brightness;
+	}
+
 	// Octahedral mapping. 0 means that there is none.
 	static uint32_t pack_normal(const Vector3 &p_normal) {
 		const Vector2 encoded = p_normal.octahedron_encode();

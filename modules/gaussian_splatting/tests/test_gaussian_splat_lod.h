@@ -170,4 +170,31 @@ TEST_CASE("[GaussianSplatting] Build levels of detail") {
 	}
 }
 
+TEST_CASE("[GaussianSplatting] Brightness of chunks with baked light") {
+	CHECK(Storage::get_tint_level(Storage::pack_tint(Vector3(0.1, 0.5, 0.2))) == Storage::get_tint_level(Storage::pack_tint(Vector3(0.5, 0.1, 0.1))));
+	CHECK(Storage::get_tint_level(Storage::pack_tint(Vector3(0.1, 0.5, 0.2)) | Storage::PAINT_REPLACED_BIT) == Storage::get_tint_level(Storage::pack_tint(Vector3(0.5, 0.5, 0.5))));
+
+	// Four chunks with two above them, and one at the top.
+	const float tints[] = { 0.1, 0.4, 0.05, 3.0, 0.2, 0.2, 0.05 };
+	const uint32_t parents[] = { 4, 4, 5, 5, 6, 6, Storage::NO_PARENT };
+	LocalVector<Chunk> chunks;
+	LocalVector<uint8_t> levels;
+	for (int i = 0; i < 7; i++) {
+		Chunk chunk = {};
+		chunk.first_splat = levels.size();
+		chunk.splat_count = 10 + i;
+		chunk.parent = parents[i];
+		chunks.push_back(chunk);
+		for (uint32_t j = 0; j < chunk.splat_count; j++) {
+			levels.push_back(Storage::get_tint_level(Storage::pack_tint(Vector3(tints[i], 0.0, tints[i] * 0.5))));
+		}
+	}
+	const LocalVector<float> brightness = Storage::get_chunk_brightness(chunks, levels);
+	const float expected[] = { 0.1, 0.4, 0.05, 1.0, 0.4, 1.0, 1.0 };
+	REQUIRE(brightness.size() == 7);
+	for (int i = 0; i < 7; i++) {
+		CHECK(brightness[i] == doctest::Approx(expected[i]).epsilon(0.02));
+	}
+}
+
 } // namespace TestGaussianSplatLOD

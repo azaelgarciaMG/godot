@@ -216,6 +216,21 @@ class GaussianSplats {
 		float get_weight(float p_max_error) const { return RendererGaussianSplatStorage::get_lod_weight(error, parent_error, p_max_error, min_fade, parent_min_fade); }
 	};
 
+	// Of a cloud with its light, relative to the captured one. The error of its chunks is as much harder to see.
+	struct Brightness {
+		// The outlines of dark splats are still visible in front of brighter ones.
+		static constexpr float MIN_BRIGHTNESS = 0.2f;
+
+		const LocalVector<float> *chunks[2] = {}; // For each baked light, null without one.
+		float baked_light_blend = 0.0f;
+		float captured = 1.0f; // Used without baked light.
+		float exposure = 1.0f;
+		LocalVector<AABB> lights; // Around real-time lights, in the space of the cloud.
+		bool is_full = true;
+
+		float get(const RendererGaussianSplatStorage::Chunk &p_chunk, uint32_t p_index) const;
+	};
+
 	struct SortPushConstant {
 		uint32_t shift;
 		uint32_t pad[3];
@@ -341,8 +356,9 @@ class GaussianSplats {
 	LocalVector<float> chunk_errors;
 	LocalVector<float> chunk_min_fades;
 	LocalVector<uint8_t> chunk_planes; // Bits of the sides of the frustum that cross each chunk.
+	Brightness brightness; // Of a single cloud.
 
-	// Adds the loaded chunks on the screen at all levels of detail.
+	// Adds the loaded chunks on the screen at all levels of detail. Uses the current brightness.
 	void _find_chunks(const GaussianSplatStorage::GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error);
 	// Returns how much error is needed to stay within the limits.
 	float _get_max_error(float p_max_error, uint32_t p_max_splats) const;

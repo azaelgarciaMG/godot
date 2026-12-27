@@ -39,6 +39,8 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/storage/environment_storage.h"
 
 using namespace RendererRD;
 
@@ -180,6 +182,36 @@ static uint32_t _find_light_chunk(const LocalVector<RendererGaussianSplatStorage
 	return low;
 }
 
+float GaussianSplats::Brightness::get(const RendererGaussianSplatStorage::Chunk &p_chunk, uint32_t p_index) const {
+	const auto get_light = [&](int p_light) { return chunks[p_light] ? (*chunks[p_light])[p_index] : captured; };
+	float result = get_light(0);
+	if (baked_light_blend > 0.0f) {
+		// Linear light is blended, so the brighter one counts more. This is close to it.
+		const float other = get_light(1);
+		result = Math::sqrt(Math::lerp(result * result, other * other, baked_light_blend));
+	}
+	result *= exposure;
+
+	// Real-time lights make the captured colors visible. This fades out around them, so that detail doesn't appear suddenly
+	// when they move.
+	constexpr float FADE_SIZE = 0.1f;
+	for (const AABB &light : lights) {
+		if (result >= 1.0f) {
+			break;
+		}
+		float distance_squared = 0.0f;
+		for (int i = 0; i < 3; i++) {
+			const float offset = MAX(MAX(p_chunk.position[i] - float(light.position[i] + light.size[i]), float(light.position[i]) - p_chunk.position[i] - p_chunk.size[i]), 0.0f);
+			distance_squared += offset * offset;
+		}
+		const float fade_distance = MAX(float(light.get_longest_axis_size()) * FADE_SIZE, 1e-6f);
+		if (distance_squared < fade_distance * fade_distance) {
+			result = MAX(result, Math::lerp(1.0f, result, Math::sqrt(distance_squared) / fade_distance));
+		}
+	}
+	return CLAMP(result, MIN_BRIGHTNESS, 1.0f);
+}
+
 void GaussianSplats::_find_chunks(const GaussianSplatStorage::GaussianSplat *p_gaussian_splat, const GaussianSplatView &p_view, float p_max_error) {
 	const LocalVector<RendererGaussianSplatStorage::Chunk> &chunks = GaussianSplatStorage::get_singleton()->gaussian_splat_get_chunks(p_gaussian_splat);
 	const GaussianSplatStream *stream = p_gaussian_splat->stream.ptr();
@@ -210,7 +242,8 @@ void GaussianSplats::_find_chunks(const GaussianSplatStorage::GaussianSplat *p_g
 		if (!p_view.is_visible(chunk, has_parent ? chunk_planes[chunk.parent] : GaussianSplatView::ALL_PLANES, chunk_planes[index])) {
 			continue;
 		}
-		chunk_errors[index] = MIN(p_view.get_error(chunk), parent_error); // Rounding could make it larger otherwise.
+		const float error = p_view.get_error(chunk) * (brightness.is_full ? 1.0f : brightness.get(chunk, index));
+		chunk_errors[index] = MIN(error, parent_error); // Rounding could make it larger otherwise.
 		chunk_min_fades[index] = stream ? MAX(1.0f - stream->details[index], parent_min_fade) : 0.0f;
 		chunk_candidates.push_back({ index, chunk.splat_count, 1, chunk_errors[index], parent_error, chunk_min_fades[index], parent_min_fade });
 	}
@@ -533,6 +566,10 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 
 	const Transform3D view_transform = scene_data->cam_transform.affine_inverse();
 
+	// Exposure can make dark splats brighter after they are drawn.
+	const bool uses_auto_exposure = RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes);
+	brightness.exposure = p_render_data->environment.is_valid() ? Math::pow(MAX(RendererEnvironmentStorage::get_singleton()->environment_get_exposure(p_render_data->environment), 1.0f), 1.0f / 2.4f) : 1.0f;
+
 	LocalVector<Batch> batches;
 	chunk_candidates.clear();
 	visible_chunks.clear();
@@ -552,13 +589,6 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		if (batch.model_view.basis.determinant() == 0.0) {
 			continue; // Scaled down to nothing.
 		}
-		batch.first_candidate = chunk_candidates.size();
-		batch.view.setup(scene_data->cam_projection, batch.model_view, scene_data->cam_orthogonal, scene_data->z_near, scene_data->z_far, instance->lod_bias);
-		_find_chunks(gaussian_splat, batch.view, scene_data->screen_mesh_lod_threshold);
-		if (chunk_candidates.size() == batch.first_candidate) {
-			continue;
-		}
-
 		for (int j = 0; j < 2; j++) {
 			batch.baked_lights[j] = storage->get_baked_light(instance->baked_lights[j], gaussian_splat);
 			batch.has_baked_light = batch.has_baked_light || batch.baked_lights[j];
@@ -573,6 +603,34 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 				batch.baked_lights[1] = nullptr;
 			}
 		}
+
+		const Color &captured_light = instance->captured_light;
+		brightness.captured = Math::pow(CLAMP(MAX(MAX(captured_light.r, captured_light.g), captured_light.b), 0.0f, 1.0f), 1.0f / 2.4f);
+		brightness.baked_light_blend = batch.baked_light_blend;
+		brightness.is_full = uses_auto_exposure || (!batch.baked_lights[0] && !batch.baked_lights[1] && brightness.captured * brightness.exposure >= 1.0f);
+		for (int j = 0; j < 2; j++) {
+			brightness.chunks[j] = batch.baked_lights[j] ? &batch.baked_lights[j]->chunk_brightness : nullptr;
+			// Another cloud can have as many splats, but not the same chunks.
+			brightness.is_full = brightness.is_full || (brightness.chunks[j] && brightness.chunks[j]->size() != storage->gaussian_splat_get_chunks(gaussian_splat).size());
+		}
+		brightness.lights.clear();
+		if (!brightness.is_full && instance->scene_light_energy > 0.0f) {
+			const Transform3D to_local = instance->transform.affine_inverse();
+			for (const Light &light : lights) {
+				if ((light.cull_mask & instance->layer_mask) && !(light.is_static && batch.has_baked_light)) {
+					brightness.is_full = brightness.is_full || light.is_directional;
+					brightness.lights.push_back(to_local.xform(light.aabb));
+				}
+			}
+		}
+
+		batch.first_candidate = chunk_candidates.size();
+		batch.view.setup(scene_data->cam_projection, batch.model_view, scene_data->cam_orthogonal, scene_data->z_near, scene_data->z_far, instance->lod_bias);
+		_find_chunks(gaussian_splat, batch.view, scene_data->screen_mesh_lod_threshold);
+		if (chunk_candidates.size() == batch.first_candidate) {
+			continue;
+		}
+
 		for (const GaussianSplatStorage::BakedLight *baked_light : batch.baked_lights) {
 			if (!baked_light || baked_light->chunks.is_empty()) {
 				continue;
