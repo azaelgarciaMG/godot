@@ -66,6 +66,10 @@ void GaussianSplatSurfaces::add_triangles(const Vector<Vector3> &p_vertices, con
 	}
 }
 
+void GaussianSplatSurfaces::optimize() {
+	bvh.optimize_top_down(16);
+}
+
 Vector3 GaussianSplatSurfaces::get_smooth_normal(uint32_t p_triangle) const {
 	const Triangle &triangle = triangles[p_triangle];
 	Vector3 sum;

@@ -34,9 +34,7 @@
 #include "gaussian_splat_tracer.h"
 
 #include "core/math/color.h"
-#include "core/math/transform_3d.h"
 #include "core/math/vector3i.h"
-#include "core/math/vector4.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/gaussian_splat_3d.h"
@@ -144,6 +142,7 @@ private:
 	static constexpr int VOTE_ROUNDS = 3;
 	// Splats are split if their color would change by more than this along one standard deviation. Shadows of dim lights need it this low.
 	static constexpr float MAX_TINT_STEP = 0.02f;
+	static constexpr float MIN_SPLIT_DEVIATION = 0.02f; // In meters. Smaller ones already show enough detail.
 	static constexpr float MAX_SPLIT_GROWTH = 0.12f; // Of the number of splats. The cost of rendering them grows about as much.
 	static constexpr int MAX_SPLIT_PASSES = 8;
 	// Splats are most glossy if their captured color changes with the view by this much.
@@ -190,10 +189,15 @@ private:
 		bool operator<(const VoteSplat &p_other) const { return key < p_other.key; }
 	};
 
+	struct Vote {
+		Vector3 position;
+		float weight = 0.0f;
+		Vector3 normal;
+	};
+
 	GaussianSplat3D *node = nullptr;
 	Ref<GaussianSplatData> source;
 	GaussianSplatData::PackedData source_data;
-	bool splat_shadows = false;
 
 	AABB bounds;
 	float cell_size = 0.0f;
@@ -217,10 +221,12 @@ private:
 	LocalVector<Vector3> smooth_normals; // For each triangle of the surfaces.
 	LocalVector<LitSplat> lit_splats;
 	uint32_t first_lit_splat = 0;
-	LocalVector<VoteSplat> vote_order;
-	HashMap<Vector3i, uint32_t> vote_cells; // Index of the first splat in each of them.
-	LocalVector<Vector4> vote_positions; // The last component is the weight.
-	LocalVector<Vector3> vote_normals;
+	LocalVector<VoteSplat> vote_order; // Sorted by cell.
+	LocalVector<Vote> votes; // In the same order.
+	HashMap<Vector3i, uint32_t> vote_cells; // The index of each of them.
+	LocalVector<uint32_t> vote_cell_starts; // The first vote of each cell, and the end of the last one.
+	LocalVector<bool> vote_cell_changes; // Whether splats in the cell switched sides in the last round.
+	LocalVector<bool> next_vote_cell_changes;
 	uint32_t source_count = 0; // Without lower levels of detail.
 	uint32_t packed_count = 0;
 	uint32_t split_count = 0;
@@ -260,7 +266,9 @@ private:
 	// Replaces cells without a weight, which is the alpha, by the average of the closest ones that have it.
 	static void _fill_empty_cells(LocalVector<Color> &r_cells, const Vector3i &p_size);
 
-	bool _create_grid();
+	// Returns false if no light reaches the splats.
+	bool _find_bounds();
+	void _create_grid();
 	void _find_active_cells();
 	void _find_empty_distances();
 	// Directions are evenly spread over a sphere, also if only the first ones are used. Each cell has other ones,
@@ -293,13 +301,13 @@ private:
 	void _reflect_on_splats_block(uint32_t p_index, void *p_userdata);
 	// Calculates the light of all splats from the first one on. Returns false if it was canceled.
 	bool _light_splats(uint32_t p_first, float p_from, float p_to, StepFunction p_step, void *p_userdata);
-	// Adds the new ones at the end. Returns how many more there are.
 	// How much the captured color of a splat changes with the view.
 	float _get_view_variation(uint32_t p_splat) const;
 	// How glossy the capture says that each of the splats is, between 0 and 1.
 	LocalVector<float> _find_gloss() const;
 	// The lights as the renderer needs them, in the space of the splats.
 	LocalVector<RendererGaussianSplatStorage::HighlightLight> _get_highlight_lights() const;
+	// Adds the new ones at the end. Returns how many more there are.
 	uint32_t _split_splats(uint32_t p_first, uint32_t p_max_count);
 
 public:

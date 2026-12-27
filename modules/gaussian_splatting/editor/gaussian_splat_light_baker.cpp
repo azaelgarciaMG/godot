@@ -449,7 +449,7 @@ void GaussianSplatLightBaker::_fill_empty_cells(LocalVector<Color> &r_cells, con
 	});
 }
 
-bool GaussianSplatLightBaker::_create_grid() {
+bool GaussianSplatLightBaker::_find_bounds() {
 	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
 
 	const Transform3D transform = node->get_global_transform();
@@ -509,8 +509,17 @@ bool GaussianSplatLightBaker::_create_grid() {
 		cell_size *= 1.05f;
 	}
 	bounds.size = Vector3(size) * cell_size;
-	indirect_size = _get_indirect_size(size);
+	return true;
+}
 
+void GaussianSplatLightBaker::_create_grid() {
+	using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
+
+	const Transform3D transform = node->get_global_transform();
+	const PackedSplat *splats = reinterpret_cast<const PackedSplat *>(source_data.splats.ptr());
+	const uint32_t splat_count = source->get_splat_count();
+
+	indirect_size = _get_indirect_size(size);
 	density.resize_initialized(size.x * size.y * size.z);
 	colors.resize(indirect_size.x * indirect_size.y * indirect_size.z);
 	for (Color &color : colors) {
@@ -523,9 +532,6 @@ bool GaussianSplatLightBaker::_create_grid() {
 		const Vector3 center = transform.xform(Vector3(splat.position[0], splat.position[1], splat.position[2]));
 		const Basis basis = transform.basis * _get_deviation(splat);
 		const float opacity = splat.opacity / 65535.0f;
-		if (splat_shadows) {
-			tracer.add_splat(center, basis, opacity);
-		}
 
 		float deviations[3] = { float(basis.get_column(0).length()), float(basis.get_column(1).length()), float(basis.get_column(2).length()) };
 		SWAP(deviations[Vector3(deviations[0], deviations[1], deviations[2]).min_axis_index()], deviations[2]);
@@ -558,11 +564,6 @@ bool GaussianSplatLightBaker::_create_grid() {
 			color = Color(color.r / color.a, color.g / color.a, color.b / color.a, color.a);
 		}
 	}
-
-	if (splat_shadows) {
-		tracer.build(bounds, cell_size * 2.0f);
-	}
-	return true;
 }
 
 void GaussianSplatLightBaker::_find_active_cells() {
@@ -967,7 +968,6 @@ bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, St
 		has_shadows = has_shadows || light.shadow;
 	}
 	const int bounces = node->get_bake_bounces();
-	splat_shadows = has_shadows && node->is_baking_splat_shadows();
 	if (has_shadows || bounces > 0) {
 		raycaster = StaticRaycaster::create();
 		if (raycaster.is_null() && has_shadows) {
@@ -976,21 +976,33 @@ bool GaussianSplatLightBaker::_prepare(GaussianSplat3D *p_node, Node *p_root, St
 		}
 	}
 	_find_nodes(p_root, true);
+	surfaces.optimize();
 	use_surfaces = surfaces.get_triangle_count() > 0;
 	if (raycaster.is_valid()) {
 		raycaster->commit();
 	}
 
 	_create_samples();
-	if (!_create_grid()) {
+	if (!_find_bounds()) {
 		r_error = TTR("No light reaches the Gaussian splats.\nMake sure that the range of the lights is large enough.");
 		return false;
 	}
-	_find_active_cells();
+	if (has_shadows && node->is_baking_splat_shadows()) {
+		const Transform3D transform = node->get_global_transform();
+		const RendererGaussianSplatStorage::PackedSplat *splats = reinterpret_cast<const RendererGaussianSplatStorage::PackedSplat *>(source_data.splats.ptr());
+		for (int i = 0; i < source->get_splat_count(); i++) {
+			const Vector3 center = transform.xform(Vector3(splats[i].position[0], splats[i].position[1], splats[i].position[2]));
+			tracer.add_splat(center, transform.basis * _get_deviation(splats[i]), splats[i].opacity / 65535.0f);
+		}
+		tracer.build(bounds, cell_size * 2.0f);
+	}
 	return true;
 }
 
 bool GaussianSplatLightBaker::_bake_grid(float p_from, float p_to, StepFunction p_step, void *p_userdata) {
+	_create_grid();
+	_find_active_cells();
+
 	const float direct_end = Math::lerp(p_from, p_to, 0.6f);
 	const float bounce_start = Math::lerp(p_from, p_to, 0.95f);
 	for (uint32_t i = 0; i < lights.size(); i++) {
@@ -1066,72 +1078,98 @@ void GaussianSplatLightBaker::_find_surfaces_block(uint32_t p_index, void *p_use
 }
 
 void GaussianSplatLightBaker::_vote_sides_block(uint32_t p_index, void *p_userdata) {
-	const uint32_t first = first_lit_splat + (first_block + p_index) * BLOCK_SIZE;
-	const uint32_t last = MIN(first + BLOCK_SIZE, lit_splats.size());
-	for (uint32_t i = first; i < last; i++) {
-		LitSplat &lit = lit_splats[i];
-		if (!lit.has_opposite) {
-			continue;
-		}
-		const Vector3 position(vote_positions[i].x, vote_positions[i].y, vote_positions[i].z);
-		const Vector3i cell((position / VOTE_DISTANCE).floor());
-		float sum = vote_positions[i].w;
+	const uint32_t cell_count = vote_cell_starts.size() - 1;
+	const uint32_t first_cell = (first_block + p_index) * BLOCK_SIZE;
+	const uint32_t last_cell = MIN(first_cell + BLOCK_SIZE, cell_count);
+	for (uint32_t i = first_cell; i < last_cell; i++) {
+		uint32_t neighbors[27];
+		uint32_t neighbor_count = 0;
+		bool has_changes = false;
 		for (int j = 0; j < 27; j++) {
-			const uint32_t *start = vote_cells.getptr(cell + Vector3i(j % 3 - 1, j / 3 % 3 - 1, j / 9 - 1));
-			if (!start) {
+			const uint32_t *neighbor = vote_cells.getptr(vote_order[vote_cell_starts[i]].key + Vector3i(j % 3 - 1, j / 3 % 3 - 1, j / 9 - 1));
+			if (neighbor) {
+				neighbors[neighbor_count++] = *neighbor;
+				has_changes = has_changes || vote_cell_changes[*neighbor];
+			}
+		}
+		if (!has_changes) {
+			continue; // The result would be the same as before.
+		}
+
+		for (uint32_t j = vote_cell_starts[i]; j < vote_cell_starts[i + 1]; j++) {
+			LitSplat &lit = lit_splats[vote_order[j].splat];
+			if (!lit.has_opposite) {
 				continue;
 			}
-			for (uint32_t k = *start; k < vote_order.size() && vote_order[k].key == vote_order[*start].key; k++) {
-				const uint32_t other = vote_order[k].splat;
-				if (other == i) {
-					continue;
-				}
-				const Vector4 &vote = vote_positions[other];
-				const float distance_squared = position.distance_squared_to(Vector3(vote.x, vote.y, vote.z));
-				if (distance_squared < VOTE_DISTANCE * VOTE_DISTANCE) {
-					sum += vote.w * Math::exp(-0.5f * distance_squared / (VOTE_DEVIATION * VOTE_DEVIATION)) * float(vote_normals[other].dot(vote_normals[i]));
+			const Vote &own = votes[j];
+			float sum = own.weight;
+			for (uint32_t k = 0; k < neighbor_count; k++) {
+				const uint32_t last = vote_cell_starts[neighbors[k] + 1];
+				for (uint32_t l = vote_cell_starts[neighbors[k]]; l < last; l++) {
+					const Vote &vote = votes[l];
+					const float distance_squared = own.position.distance_squared_to(vote.position);
+					if (distance_squared < VOTE_DISTANCE * VOTE_DISTANCE && l != j) {
+						sum += vote.weight * Math::exp(-0.5f * distance_squared / (VOTE_DEVIATION * VOTE_DEVIATION)) * float(vote.normal.dot(own.normal));
+					}
 				}
 			}
-		}
-		if (sum < 0.0f) {
-			float distance = 0.0f;
-			lit.normal = surfaces.find_opposite_normal(position, vote_normals[i], distance);
-			lit.surface_distance = distance;
+			if (sum < 0.0f) {
+				float distance = 0.0f;
+				lit.normal = surfaces.find_opposite_normal(own.position, own.normal, distance);
+				lit.surface_distance = distance;
+				next_vote_cell_changes[i] = true;
+			}
 		}
 	}
 }
 
 void GaussianSplatLightBaker::_vote_sides() {
 	const Transform3D transform = node->get_global_transform();
-	vote_positions.resize(lit_splats.size());
-	vote_normals.resize(lit_splats.size());
 	vote_order.resize(lit_splats.size());
 	for (uint32_t i = 0; i < lit_splats.size(); i++) {
-		const LitSplat &lit = lit_splats[i];
-		const Vector3 position = transform.xform(Vector3(lit.splat.position[0], lit.splat.position[1], lit.splat.position[2]));
-		const Vector3 deviations(RendererGaussianSplatStorage::unpack_scale(lit.splat.scale[0]), RendererGaussianSplatStorage::unpack_scale(lit.splat.scale[1]), RendererGaussianSplatStorage::unpack_scale(lit.splat.scale[2]));
-		const float area = deviations.x * deviations.y * deviations.z / MAX(deviations[deviations.min_axis_index()], 1e-20f);
-		vote_positions[i] = Vector4(position.x, position.y, position.z, MIN(area, 0.0001f) * lit.splat.opacity);
+		const RendererGaussianSplatStorage::PackedSplat &splat = lit_splats[i].splat;
 		vote_order[i].splat = i;
-		vote_order[i].key = Vector3i((position / VOTE_DISTANCE).floor());
+		vote_order[i].key = Vector3i((transform.xform(Vector3(splat.position[0], splat.position[1], splat.position[2])) / VOTE_DISTANCE).floor());
 	}
 	vote_order.sort();
-	vote_cells.clear();
+
+	// Votes that are close to each other are also close in memory, as there are very many pairs.
+	votes.resize(vote_order.size());
 	for (uint32_t i = 0; i < vote_order.size(); i++) {
+		const RendererGaussianSplatStorage::PackedSplat &splat = lit_splats[vote_order[i].splat].splat;
+		const Vector3 deviations(RendererGaussianSplatStorage::unpack_scale(splat.scale[0]), RendererGaussianSplatStorage::unpack_scale(splat.scale[1]), RendererGaussianSplatStorage::unpack_scale(splat.scale[2]));
+		const float area = deviations.x * deviations.y * deviations.z / MAX(deviations[deviations.min_axis_index()], 1e-20f);
+		votes[i].position = transform.xform(Vector3(splat.position[0], splat.position[1], splat.position[2]));
+		votes[i].weight = MIN(area, 0.0001f) * splat.opacity;
 		if (i == 0 || vote_order[i].key != vote_order[i - 1].key) {
-			vote_cells.insert(vote_order[i].key, i);
+			vote_cells.insert(vote_order[i].key, vote_cell_starts.size());
+			vote_cell_starts.push_back(i);
 		}
+	}
+	const uint32_t cell_count = vote_cell_starts.size();
+	vote_cell_starts.push_back(votes.size());
+
+	next_vote_cell_changes.resize(cell_count);
+	for (bool &has_changed : next_vote_cell_changes) {
+		has_changed = true;
 	}
 	for (int i = 0; i < VOTE_ROUNDS; i++) {
-		for (uint32_t j = 0; j < lit_splats.size(); j++) {
-			vote_normals[j] = lit_splats[j].normal;
+		vote_cell_changes = next_vote_cell_changes;
+		for (uint32_t j = 0; j < cell_count; j++) {
+			for (uint32_t k = vote_cell_starts[j]; vote_cell_changes[j] && k < vote_cell_starts[j + 1]; k++) {
+				votes[k].normal = lit_splats[vote_order[k].splat].normal;
+			}
+			next_vote_cell_changes[j] = false;
 		}
-		_run(&GaussianSplatLightBaker::_vote_sides_block, lit_splats.size(), 0.0f, 0.0f, String(), nullptr, nullptr);
+		_run(&GaussianSplatLightBaker::_vote_sides_block, cell_count, 0.0f, 0.0f, String(), nullptr, nullptr);
 	}
+
 	vote_order.reset();
+	votes.reset();
 	vote_cells = HashMap<Vector3i, uint32_t>();
-	vote_positions.reset();
-	vote_normals.reset();
+	vote_cell_starts.reset();
+	vote_cell_changes.reset();
+	next_vote_cell_changes.reset();
 }
 
 void GaussianSplatLightBaker::_light_splats_block(uint32_t p_index, void *p_userdata) {
@@ -1474,7 +1512,7 @@ uint32_t GaussianSplatLightBaker::_split_splats(uint32_t p_first, uint32_t p_max
 		candidate.splat = i;
 		float largest_step = MAX_TINT_STEP;
 		for (int j = 0; j < 3; j++) {
-			if (lengths[j] < cell_size * 0.5f) {
+			if (lengths[j] < MIN_SPLIT_DEVIATION) {
 				continue;
 			}
 			// How much the color changes along one standard deviation.
@@ -1554,7 +1592,7 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 	}
 
 	source_count = source->get_splat_count();
-	bake_highlights = node->is_baking_highlights() && use_surfaces && !lights.is_empty();
+	bake_highlights = node->is_baking_highlights() && use_surfaces;
 	packed_count = source_data.splats.size() / sizeof(PackedSplat);
 	const uint32_t max_split_count = source_count * MAX_SPLIT_GROWTH;
 	const PackedSplat *source_splats = reinterpret_cast<const PackedSplat *>(source_data.splats.ptr());

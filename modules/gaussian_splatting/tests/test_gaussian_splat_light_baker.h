@@ -131,6 +131,7 @@ TEST_CASE("[SceneTree][GaussianSplatting] Find the surface of splats") {
 	surfaces.add_triangles(create_quad(Vector3(0, -1, 0), right, Vector3(0, 1, 0)), bounds);
 	surfaces.add_triangles(create_quad(Vector3(50, 0, 0), up, Vector3(1, 0, 0)), bounds);
 	CHECK(surfaces.get_triangle_count() == 4);
+	surfaces.optimize();
 
 	const Basis horizontal = Basis::from_scale(Vector3(0.05, 0.002, 0.05));
 	const Basis vertical = Basis::from_scale(Vector3(0.002, 0.05, 0.05));
@@ -331,6 +332,15 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 		splats->set_splats(other);
 		CHECK(splats->get_configuration_warnings().size() == warning_count + 1);
 
+		// The same is true for the second one. The node has to know when either of them changes, also if they are the same.
+		splats->set_second_baked_light(baked);
+		splats->set_baked_light(Ref<GaussianSplatBakedLight>());
+		CHECK(splats->get_configuration_warnings().size() == warning_count + 1);
+		CHECK(baked->has_connections(CoreStringName(changed)));
+		splats->set_second_baked_light(Ref<GaussianSplatBakedLight>());
+		CHECK(splats->get_configuration_warnings().size() == warning_count);
+		CHECK_FALSE(baked->has_connections(CoreStringName(changed)));
+
 		// All of it has to survive saving.
 		const Ref<GaussianSplatBakedLight> copy = baked->duplicate();
 		CHECK(copy->is_made_for(source));
@@ -383,6 +393,14 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 		}
 		CHECK(next_piece == piece_count);
 		CHECK(all_found);
+
+		// The size of the cells is only for reflected light.
+		splats->set_bake_cell_size(0.2);
+		GaussianSplatLightBaker large_cell_baker;
+		const Ref<GaussianSplatBakedLight> large_cell_baked = large_cell_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(large_cell_baked.is_valid());
+		CHECK(large_cell_baked->get_packed_data().paint == data.paint);
+		CHECK(large_cell_baked->get_packed_data().splats == data.splats);
 
 		const Ref<GaussianSplatBakedLight> copy = baked->duplicate();
 		CHECK(copy->get_packed_data().splats == data.splats);

@@ -64,6 +64,8 @@ class GaussianSplatSurfaces {
 public:
 	// Leaves out what is outside of the bounds.
 	void add_triangles(const Vector<Vector3> &p_vertices, const AABB &p_bounds);
+	// Makes looking for triangles faster, after adding all of them.
+	void optimize();
 	uint32_t get_triangle_count() const { return triangles.size(); }
 
 	Vector3 get_smooth_normal(uint32_t p_triangle) const;
