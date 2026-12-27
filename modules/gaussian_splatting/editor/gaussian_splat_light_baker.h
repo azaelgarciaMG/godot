@@ -64,6 +64,7 @@ class StaticRaycaster;
 // - Light that comes straight from lights is calculated for the splat itself, and reflected light is taken from the grid.
 // - Large splats are split where the light changes, and the new ones get their own light. The splats themselves don't
 //   change, as other lights can use them too. Instead, the result includes the new ones and which others they replace.
+// - For highlights, which depend on the view, it remembers the lights that reach each splat instead of the result.
 class GaussianSplatLightBaker {
 public:
 	// Returns whether to cancel.
@@ -145,6 +146,9 @@ private:
 	static constexpr float MAX_TINT_STEP = 0.02f;
 	static constexpr float MAX_SPLIT_GROWTH = 0.12f; // Of the number of splats. The cost of rendering them grows about as much.
 	static constexpr int MAX_SPLIT_PASSES = 8;
+	// Splats are most glossy if their captured color changes with the view by this much.
+	static constexpr float MAX_GLOSS_VARIATION = 0.125f;
+	static constexpr float GLOSS_CELL_SIZE = 0.15f; // It's averaged over about this distance, as it's different for each splat.
 
 	struct DirectCell {
 		Vector3 light;
@@ -174,6 +178,10 @@ private:
 		Vector3 normal; // Null if there is no surface.
 		Vector3 light;
 		Vector3 slope; // How much brighter the light is after going one standard deviation along each axis.
+		// The lights with the strongest highlights, starting at 1.
+		uint32_t highlight_lights[RendererGaussianSplatStorage::SPLAT_HIGHLIGHT_LIGHTS] = {};
+		float highlight_strengths[RendererGaussianSplatStorage::SPLAT_HIGHLIGHT_LIGHTS] = {};
+		float highlight_visibilities[RendererGaussianSplatStorage::SPLAT_HIGHLIGHT_LIGHTS] = {};
 	};
 
 	struct VoteSplat {
@@ -226,6 +234,7 @@ private:
 	LocalVector<Sample> samples;
 
 	const Light *current_light = nullptr;
+	bool bake_highlights = false;
 	const LocalVector<IndirectCell> *smooth_source = nullptr;
 	LocalVector<IndirectCell> smooth_result;
 	uint32_t first_block = 0;
@@ -285,6 +294,12 @@ private:
 	// Calculates the light of all splats from the first one on. Returns false if it was canceled.
 	bool _light_splats(uint32_t p_first, float p_from, float p_to, StepFunction p_step, void *p_userdata);
 	// Adds the new ones at the end. Returns how many more there are.
+	// How much the captured color of a splat changes with the view.
+	float _get_view_variation(uint32_t p_splat) const;
+	// How glossy the capture says that each of the splats is, between 0 and 1.
+	LocalVector<float> _find_gloss() const;
+	// The lights as the renderer needs them, in the space of the splats.
+	LocalVector<RendererGaussianSplatStorage::HighlightLight> _get_highlight_lights() const;
 	uint32_t _split_splats(uint32_t p_first, uint32_t p_max_count);
 
 public:

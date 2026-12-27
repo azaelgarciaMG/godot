@@ -167,7 +167,7 @@ void GaussianSplatStorage::gaussian_splat_baked_light_free(RID p_rid) {
 }
 
 void GaussianSplatStorage::_clear_baked_light(BakedLight *p_baked_light) {
-	for (const RID &buffer : { p_baked_light->paint_buffer, p_baked_light->splat_buffer, p_baked_light->sh_buffer }) {
+	for (const RID &buffer : { p_baked_light->paint_buffer, p_baked_light->highlight_buffer, p_baked_light->splat_buffer, p_baked_light->sh_buffer }) {
 		if (buffer.is_valid()) {
 			RD::get_singleton()->free_rid(buffer);
 		}
@@ -175,7 +175,7 @@ void GaussianSplatStorage::_clear_baked_light(BakedLight *p_baked_light) {
 	*p_baked_light = BakedLight();
 }
 
-void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks) {
+void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_highlights) {
 	BakedLight *baked_light = baked_light_owner.get_or_null(p_baked_light);
 	ERR_FAIL_NULL(baked_light);
 	ERR_FAIL_COND(p_count < 0);
@@ -186,6 +186,13 @@ void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light
 	const uint64_t paint_size = (uint64_t(p_count) + piece_count) * sizeof(PackedPaint);
 	ERR_FAIL_COND_MSG(uint64_t(p_paint.size()) != paint_size, vformat("Expected %d bytes of paint for baked light, got %d.", paint_size, p_paint.size()));
 	ERR_FAIL_COND(paint_size > UINT32_MAX);
+	uint32_t highlight_light_count = 0;
+	if (!p_highlights.is_empty()) {
+		const uint64_t values_size = (uint64_t(p_count) + piece_count) * sizeof(uint32_t);
+		const uint64_t lights_size = uint64_t(p_highlights.size()) - MIN(values_size, uint64_t(p_highlights.size()));
+		highlight_light_count = lights_size / sizeof(HighlightLight);
+		ERR_FAIL_COND(highlight_light_count == 0 || highlight_light_count > MAX_HIGHLIGHT_LIGHTS || lights_size % sizeof(HighlightLight) != 0);
+	}
 	ERR_FAIL_COND(p_chunks.size() % sizeof(BakedLightChunk) != 0);
 	LocalVector<BakedLightChunk> chunks;
 	if (!p_chunks.is_empty()) {
@@ -203,12 +210,16 @@ void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light
 	}
 
 	baked_light->paint_buffer = RD::get_singleton()->storage_buffer_create(p_paint.size(), p_paint);
+	if (highlight_light_count > 0) {
+		baked_light->highlight_buffer = RD::get_singleton()->storage_buffer_create(p_highlights.size(), p_highlights);
+		baked_light->highlight_light_count = highlight_light_count;
+	}
 	if (piece_count > 0) {
 		baked_light->splat_buffer = RD::get_singleton()->storage_buffer_create(p_splats.size(), p_splats);
 		// Without view-dependent colors there is no data, but the shader still needs a buffer.
 		baked_light->sh_buffer = RD::get_singleton()->storage_buffer_create(MAX(uint32_t(p_sh.size()), uint32_t(sizeof(uint32_t))), p_sh);
 	}
-	if (baked_light->paint_buffer.is_null() || (piece_count > 0 && (baked_light->splat_buffer.is_null() || baked_light->sh_buffer.is_null()))) {
+	if (baked_light->paint_buffer.is_null() || (highlight_light_count > 0 && baked_light->highlight_buffer.is_null()) || (piece_count > 0 && (baked_light->splat_buffer.is_null() || baked_light->sh_buffer.is_null()))) {
 		_clear_baked_light(baked_light);
 		ERR_FAIL_MSG("Unable to allocate video memory for the baked light of Gaussian splats.");
 	}
@@ -252,12 +263,13 @@ void GaussianSplatStorage::gaussian_splat_instance_set_layer_mask(RID p_instance
 	instance->layer_mask = p_mask;
 }
 
-void GaussianSplatStorage::gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {
+void GaussianSplatStorage::gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 	instance->captured_light = p_captured_light;
 	instance->scene_light_energy = p_scene_light_energy;
 	instance->surface_shading = p_surface_shading;
+	instance->captured_reflections = p_captured_reflections;
 }
 
 void GaussianSplatStorage::gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {
@@ -266,12 +278,15 @@ void GaussianSplatStorage::gaussian_splat_instance_set_lod_bias(RID p_instance, 
 	instance->lod_bias = p_lod_bias;
 }
 
-void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) {
+void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend, float p_highlight_energy, float p_highlight_roughness, float p_highlight_min_gloss) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 	instance->baked_lights[0] = p_baked_light;
 	instance->baked_lights[1] = p_second_baked_light;
 	instance->baked_light_blend = p_blend;
+	instance->highlight_energy = p_highlight_energy;
+	instance->highlight_roughness = p_highlight_roughness;
+	instance->highlight_min_gloss = p_highlight_min_gloss;
 }
 
 void GaussianSplatStorage::_run_stream_job(void *p_job) {

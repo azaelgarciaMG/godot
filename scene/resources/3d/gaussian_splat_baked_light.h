@@ -49,6 +49,8 @@ class GaussianSplatBakedLight : public Resource {
 	Vector<uint8_t> splats;
 	Vector<uint8_t> sh;
 	Vector<uint8_t> chunks;
+	Vector<uint8_t> highlight_lights; // Not compressed. Empty if there are no highlights.
+	Vector<uint8_t> highlights;
 
 	void _set_data(const Dictionary &p_data);
 	Dictionary _get_data() const;
@@ -62,6 +64,7 @@ public:
 		Vector<uint8_t> splats; // The pieces.
 		Vector<uint8_t> sh;
 		Vector<uint8_t> chunks;
+		Vector<uint8_t> highlights; // Optional, for the same splats as the paint. Starts with the lights.
 	};
 
 	Error set_packed_data(const Ref<GaussianSplatData> &p_source, const PackedData &p_data);

@@ -82,6 +82,17 @@ layout(set = 1, binding = 3, std430) restrict readonly buffer SecondPaint {
 }
 second_paint;
 
+// See RendererGaussianSplatStorage::HighlightLight. The values of the splats come after the lights.
+layout(set = 1, binding = 4, std430) restrict readonly buffer Highlights {
+	uint data[];
+}
+highlights;
+
+layout(set = 1, binding = 5, std430) restrict readonly buffer SecondHighlights {
+	uint data[];
+}
+second_highlights;
+
 layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
 	vec3 camera_position; // In the space of the splat cloud.
@@ -93,7 +104,11 @@ layout(push_constant, std430) uniform Params {
 	vec3 captured_light; // Only without lighting, which applies it for each pixel.
 	float baked_light_blend; // How much of the second baked light there is.
 	vec3 captured_tint;
-	float pad;
+	float captured_reflections; // How much there is of the colors that depend on the view.
+	uint highlight_light_counts; // Of both baked lights, with 16 bits each.
+	float highlight_energy;
+	float highlight_roughness;
+	float highlight_min_gloss;
 }
 params;
 
@@ -177,6 +192,116 @@ vec3 evaluate_color(uint p_sh_base, vec3 p_constant, float p_sh_scale, vec3 p_di
 	}
 
 	return vec3(0.5) + 0.28209479177387814 * p_constant + color * p_sh_scale;
+}
+
+#define M_PI 3.14159265359
+#define HIGHLIGHT_LIGHT_WORDS 20
+// How much light surfaces reflect when they are seen from the front, like for materials with the default specular.
+#define HIGHLIGHT_REFLECTANCE 0.04
+// Highlights reach their full strength at this many times the lowest gloss.
+#define HIGHLIGHT_GLOSS_RANGE 2.5
+
+vec4 get_highlight_data(bool p_second, uint p_light, uint p_index) {
+	uint first = p_light * HIGHLIGHT_LIGHT_WORDS + p_index * 4;
+	if (p_second) {
+		return uintBitsToFloat(uvec4(second_highlights.data[first], second_highlights.data[first + 1], second_highlights.data[first + 2], second_highlights.data[first + 3]));
+	}
+	return uintBitsToFloat(uvec4(highlights.data[first], highlights.data[first + 1], highlights.data[first + 2], highlights.data[first + 3]));
+}
+
+// The reflection of a light on a glossy surface, in the space of the splats. This matches the light that the splat got when
+// baking, and the reflections of scene_forward_lights_inc.glsl.
+vec3 get_highlight(bool p_second, uint p_light, vec3 p_position, vec3 p_normal, vec3 p_to_camera) {
+	vec4 position_range = get_highlight_data(p_second, p_light, 0);
+	vec4 color_attenuation = get_highlight_data(p_second, p_light, 1);
+	vec4 direction_angle = get_highlight_data(p_second, p_light, 2);
+	vec4 width_size = get_highlight_data(p_second, p_light, 3);
+	vec4 height_spot = get_highlight_data(p_second, p_light, 4);
+
+	vec3 reflected = reflect(-p_to_camera, p_normal);
+	float energy = 1.0;
+	float spread; // How large the light looks from here, as the tangent of the angle.
+	vec3 to_light;
+	if (position_range.w <= 0.0) {
+		to_light = -direction_angle.xyz;
+		spread = width_size.w;
+		vec3 center_to_ray = dot(to_light, reflected) * reflected - to_light;
+		to_light += center_to_ray * min(spread / max(length(center_to_ray), 1e-6), 1.0);
+	} else {
+		to_light = position_range.xyz - p_position;
+		float width_squared = dot(width_size.xyz, width_size.xyz);
+		float height_squared = dot(height_spot.xyz, height_spot.xyz);
+		float light_distance;
+		if (width_squared > 0.0) {
+			float cos_light = -dot(normalize(to_light), direction_angle.xyz);
+			if (cos_light <= 0.0) {
+				return vec3(0.0);
+			}
+			// Take the point of the light that the reflection comes closest to.
+			float along = dot(reflected, direction_angle.xyz);
+			vec3 hit = along < -1e-4 ? reflected * (dot(to_light, direction_angle.xyz) / along) : reflected * length(to_light);
+			vec3 offset = hit - to_light;
+			vec3 center = to_light;
+			to_light += width_size.xyz * clamp(dot(offset, width_size.xyz) / width_squared, -1.0, 1.0) + height_spot.xyz * clamp(dot(offset, height_spot.xyz) / height_squared, -1.0, 1.0);
+			vec3 nearest = center - width_size.xyz * clamp(dot(center, width_size.xyz) / width_squared, -1.0, 1.0) - height_spot.xyz * clamp(dot(center, height_spot.xyz) / height_squared, -1.0, 1.0);
+			light_distance = length(nearest);
+			float area = 4.0 * sqrt(width_squared * height_squared);
+			energy = light_distance * light_distance * min(area * cos_light / (M_PI * dot(center, center)), 1.0);
+			spread = 0.5 * sqrt(area) / length(center);
+		} else {
+			light_distance = length(to_light);
+			spread = width_size.w / max(light_distance, 1e-6);
+			vec3 center_to_ray = dot(to_light, reflected) * reflected - to_light;
+			to_light += center_to_ray * min(width_size.w / max(length(center_to_ray), 1e-6), 1.0);
+			if (height_spot.w > 0.0) {
+				float cos_angle = dot(p_position - position_range.xyz, direction_angle.xyz) / max(light_distance, 1e-6);
+				float rim = max((1.0 - max(cos_angle, direction_angle.w)) / (1.0 - direction_angle.w), 1e-4);
+				energy *= 1.0 - pow(rim, height_spot.w);
+			}
+		}
+		float falloff = light_distance * position_range.w;
+		falloff = max(1.0 - falloff * falloff * falloff * falloff, 0.0);
+		energy *= falloff * falloff * pow(max(light_distance, 1e-4), -color_attenuation.w);
+	}
+
+	to_light = normalize(to_light);
+	float cos_light = dot(p_normal, to_light);
+	if (cos_light <= 0.0 || energy <= 0.0) {
+		return vec3(0.0);
+	}
+	float cos_camera = max(dot(p_normal, p_to_camera), 0.05);
+	vec3 half_vector = normalize(to_light + p_to_camera);
+	float cos_half = max(dot(p_normal, half_vector), 0.0);
+
+	// GGX, where the size of the light makes the reflection wider but not brighter.
+	float alpha = params.highlight_roughness * params.highlight_roughness;
+	float wide_alpha = min(alpha + 0.5 * spread, 1.0);
+	float alpha_squared = alpha * alpha;
+	float denominator = cos_half * cos_half * (alpha_squared - 1.0) + 1.0;
+	float distribution = alpha_squared / (denominator * denominator); // Without the division by pi, which light energies don't have either.
+	distribution *= (alpha / wide_alpha) * (alpha / wide_alpha);
+	float visibility = 0.5 / mix(2.0 * cos_light * cos_camera, cos_light + cos_camera, alpha);
+	float fresnel = HIGHLIGHT_REFLECTANCE + (1.0 - HIGHLIGHT_REFLECTANCE) * pow(1.0 - clamp(dot(to_light, half_vector), 0.0, 1.0), 5.0);
+	return color_attenuation.rgb * (energy * distribution * visibility * fresnel * cos_light);
+}
+
+// Of the lights that matter most for the splat.
+vec3 get_highlights(bool p_second, uint p_packed, vec3 p_position, uint p_normal, vec3 p_to_camera) {
+	float gloss = params.highlight_min_gloss > 0.0 ? smoothstep(1.0, HIGHLIGHT_GLOSS_RANGE, float(p_packed >> 26) / (63.0 * params.highlight_min_gloss)) : 1.0;
+	if (gloss <= 0.0 || p_normal == 0) {
+		return vec3(0.0);
+	}
+	vec3 normal = unpack_normal(p_normal);
+	// The other side of a surface doesn't get the same light.
+	float facing = smoothstep(-0.1, 0.1, dot(normal, p_to_camera));
+	vec3 sum = vec3(0.0);
+	for (uint i = 0; i < 2 && facing > 0.0; i++) {
+		uint light = (p_packed >> (i * 8)) & 255u;
+		if (light != 0) {
+			sum += get_highlight(p_second, light - 1, p_position, normal, p_to_camera) * (float((p_packed >> (16 + i * 5)) & 31u) / 31.0);
+		}
+	}
+	return sum * (gloss * facing);
 }
 
 mat3 quaternion_to_matrix(vec4 q) {
@@ -304,9 +429,10 @@ void main() {
 		return;
 	}
 
+	vec3 direction_from_camera = normalize(position.xyz - params.camera_position);
 	vec2 color_b_sh_scale = unpackHalf2x16(splat.color_b_sh_scale);
 	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
-	vec3 color = evaluate_color(chunk.first_sh + gl_LocalInvocationIndex * params.sh_stride, constant_color, color_b_sh_scale.y, normalize(position.xyz - params.camera_position));
+	vec3 color = evaluate_color(chunk.first_sh + gl_LocalInvocationIndex * params.sh_stride, constant_color, color_b_sh_scale.y * params.captured_reflections, direction_from_camera);
 
 	vec3 original_color = max(color, vec3(0.0));
 	if (params.paint_flags != 0) {
@@ -317,6 +443,21 @@ void main() {
 	// Light that doesn't depend on the pixel is applied here. The curve of sRGB is a power of a linear
 	// function, except for very dark colors, so this looks the same as lighting the blended color.
 	vec3 lit_color = params.captured_light == vec3(1.0) ? color : linear_to_srgb(srgb_to_linear(color) * params.captured_light);
+	if (params.highlight_light_counts != 0) {
+		vec3 highlight = vec3(0.0);
+		uint light_count = params.highlight_light_counts & 0xFFFFu;
+		float blend = (params.paint_flags & PAINT_BLEND) != 0 ? params.baked_light_blend : 0.0;
+		if (light_count > 0) {
+			highlight += get_highlights(false, highlights.data[light_count * HIGHLIGHT_LIGHT_WORDS + paint_index], position.xyz, splat_paint.y, -direction_from_camera) * (1.0 - blend);
+		}
+		light_count = params.highlight_light_counts >> 16;
+		if (light_count > 0) {
+			highlight += get_highlights(true, second_highlights.data[light_count * HIGHLIGHT_LIGHT_WORDS + paint_index], position.xyz, splat_paint.y, -direction_from_camera) * blend;
+		}
+		if (any(greaterThan(highlight, vec3(0.0)))) {
+			lit_color = linear_to_srgb(srgb_to_linear(lit_color) + highlight * params.highlight_energy);
+		}
+	}
 	projected.color_rg = packHalf2x16(lit_color.rg);
 	projected.color_ba = packHalf2x16(vec2(lit_color.b, opacity));
 

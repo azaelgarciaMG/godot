@@ -1658,6 +1658,7 @@
 			<param index="4" name="splats" type="PackedByteArray" default="PackedByteArray()" />
 			<param index="5" name="sh" type="PackedByteArray" default="PackedByteArray()" />
 			<param index="6" name="chunks" type="PackedByteArray" default="PackedByteArray()" />
+			<param index="7" name="highlights" type="PackedByteArray" default="PackedByteArray()" />
 			<description>
 				Replaces baked light. It's only used with Gaussian splat clouds that have [param count] splats and a degree of [param sh_degree], see [method gaussian_splat_set_data].
 				[param paint] contains 8 bytes per splat, in this order:
@@ -1667,6 +1668,13 @@
 				[param chunks] says when to draw them, with 12 bytes for each group of up to 256 consecutive ones:
 				- Index of the chunk of the cloud that they are drawn together with, as a 32-bit integer. It can't be lower than in the group before it.
 				- Index of the first splat in [param splats] and number of splats, as 32-bit integers.
+				[param highlights] is optional. It starts with up to 255 lights, which are in the space of the splats and use 80 bytes each, as 32-bit floats:
+				- Position, and the inverse of the range. This is [code]0[/code] for directional lights.
+				- Linear color at a distance of [code]1[/code], and the attenuation.
+				- Direction, and the cosine of the angle of spot lights.
+				- Half of the width of area lights as a vector, and the radius of other lights, or its tangent for directional ones.
+				- Half of the height of area lights as a vector, and the inverse of the attenuation at the edge of spot lights, or [code]0[/code] for others.
+				After them, there is a 32-bit integer for each splat with paint. From the lowest bit, it has the numbers of two lights with 8 bits each, starting at [code]1[/code] or [code]0[/code] if there is none, how much of each of them is visible with 5 bits each, and how glossy the splat is with 6 bits.
 			</description>
 		</method>
 		<method name="gaussian_splat_create">
@@ -2086,8 +2094,12 @@
 			<param index="1" name="baked_light" type="RID" />
 			<param index="2" name="second_baked_light" type="RID" default="RID()" />
 			<param index="3" name="blend" type="float" default="0.0" />
+			<param index="4" name="highlight_energy" type="float" default="1.0" />
+			<param index="5" name="highlight_roughness" type="float" default="0.3" />
+			<param index="6" name="highlight_min_gloss" type="float" default="0.2" />
 			<description>
 				Sets the baked light of the Gaussian splats of the instance, and how much of it is replaced by a second one. Equivalent to [member GaussianSplat3D.baked_light], [member GaussianSplat3D.second_baked_light] and [member GaussianSplat3D.baked_light_blend].
+				The other parameters change the highlights that are part of the baked light. Equivalent to [member GaussianSplat3D.highlight_energy], [member GaussianSplat3D.highlight_roughness] and [member GaussianSplat3D.highlight_min_gloss].
 			</description>
 		</method>
 		<method name="instance_set_gaussian_splat_lighting">
@@ -2097,8 +2109,9 @@
 			<param index="2" name="captured_light_energy" type="float" />
 			<param index="3" name="scene_light_energy" type="float" />
 			<param index="4" name="surface_shading" type="float" />
+			<param index="5" name="captured_reflections" type="float" default="1.0" />
 			<description>
-				Sets how much light the Gaussian splats of the instance keep from the capture, and how they receive light from the scene. Equivalent to [member GaussianSplat3D.captured_light_color], [member GaussianSplat3D.captured_light_energy], [member GaussianSplat3D.scene_light_energy] and [member GaussianSplat3D.surface_shading].
+				Sets how much light the Gaussian splats of the instance keep from the capture, and how they receive light from the scene. Equivalent to [member GaussianSplat3D.captured_light_color], [member GaussianSplat3D.captured_light_energy], [member GaussianSplat3D.scene_light_energy], [member GaussianSplat3D.surface_shading] and [member GaussianSplat3D.captured_reflections].
 			</description>
 		</method>
 		<method name="instance_set_ignore_culling">

@@ -780,10 +780,23 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 				paint_flags |= PAINT_FLAG_BLEND;
 			}
 		}
+		RID highlight_buffers[2] = { empty_buffer, empty_buffer };
+		uint32_t highlight_light_counts = 0;
+		if (batch.instance->highlight_energy > 0.0f) {
+			for (int i = 0; i < 2; i++) {
+				const GaussianSplatStorage::BakedLight *baked_light = range.baked_light ? (i == 0 ? range.baked_light : nullptr) : batch.baked_lights[i];
+				if (baked_light && baked_light->highlight_light_count > 0) {
+					highlight_buffers[i] = baked_light->highlight_buffer;
+					highlight_light_counts |= baked_light->highlight_light_count << (i * 16);
+				}
+			}
+		}
 		RD::Uniform u_splats(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, splat_buffer);
 		RD::Uniform u_sh(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, sh_buffer);
 		RD::Uniform u_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, paint_buffers[0]);
 		RD::Uniform u_second_paint(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, paint_buffers[1]);
+		RD::Uniform u_highlights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, highlight_buffers[0]);
+		RD::Uniform u_second_highlights(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, highlight_buffers[1]);
 
 		const Vector3 camera_position = batch.model_view.affine_inverse().origin;
 
@@ -793,11 +806,16 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		push_constant.camera_position[1] = camera_position.y;
 		push_constant.camera_position[2] = camera_position.z;
 		push_constant.first_chunk = range.first_chunk;
-		push_constant.sh_degree = batch.gaussian_splat->sh_degree;
+		push_constant.sh_degree = batch.instance->captured_reflections > 0.0f ? batch.gaussian_splat->sh_degree : 0;
 		push_constant.sh_stride = RendererGaussianSplatStorage::get_sh_stride(batch.gaussian_splat->sh_degree) / sizeof(uint32_t);
 		push_constant.lighting_index = batch.lighting_index;
 		push_constant.paint_flags = paint_flags;
 		push_constant.baked_light_blend = batch.baked_light_blend;
+		push_constant.captured_reflections = batch.instance->captured_reflections;
+		push_constant.highlight_light_counts = highlight_light_counts;
+		push_constant.highlight_energy = batch.instance->highlight_energy * batch.instance->scene_light_energy;
+		push_constant.highlight_roughness = batch.instance->highlight_roughness;
+		push_constant.highlight_min_gloss = batch.instance->highlight_min_gloss;
 		push_constant.captured_light[0] = use_lighting ? 1.0f : batch.captured_light.r;
 		push_constant.captured_light[1] = use_lighting ? 1.0f : batch.captured_light.g;
 		push_constant.captured_light[2] = use_lighting ? 1.0f : batch.captured_light.b;
@@ -805,7 +823,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			push_constant.captured_tint[i] = Math::pow(MAX(batch.instance->captured_light[i], 0.0f), 1.0f / 2.4f);
 		}
 
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_paint, u_second_paint), 1);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(project_shader, 1, u_splats, u_sh, u_paint, u_second_paint, u_highlights, u_second_highlights), 1);
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ProjectPushConstant));
 		RD::get_singleton()->compute_list_dispatch(compute_list, range.chunk_count, 1, 1);
 	}

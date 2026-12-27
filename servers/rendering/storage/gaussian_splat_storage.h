@@ -253,6 +253,37 @@ public:
 	};
 	static_assert(sizeof(BakedLightChunk) == 12);
 
+	// Highlights are optional. They start with the lights, followed by a value for each splat, in the order of the paint.
+	struct HighlightLight {
+		float position[3]; // All of this is in the space of the splats.
+		float inv_range; // 0 if it's directional.
+		float color[3]; // At a distance of 1.
+		float attenuation;
+		float direction[3];
+		float cos_spot_angle;
+		float half_width[3]; // Of area lights.
+		float size; // Radius, or its tangent for directional lights.
+		float half_height[3];
+		float inv_spot_attenuation; // 0 if it isn't a spot.
+	};
+	static_assert(sizeof(HighlightLight) == 80);
+
+	static constexpr uint32_t MAX_HIGHLIGHT_LIGHTS = 255;
+	static constexpr int SPLAT_HIGHLIGHT_LIGHTS = 2;
+
+	// From the lowest to the highest bits: the lights that matter most, how much of each of them is visible, and how glossy
+	// the splat is. Lights have 8 bits each and start at 1, 0 is none. Their visibility has 5 bits, and the gloss 6 bits.
+	static uint32_t pack_highlight(const uint32_t (&p_lights)[SPLAT_HIGHLIGHT_LIGHTS], const float (&p_visibilities)[SPLAT_HIGHLIGHT_LIGHTS], float p_gloss) {
+		uint32_t packed = uint32_t(Math::round(CLAMP(p_gloss, 0.0f, 1.0f) * 63.0f)) << 26;
+		for (int i = 0; i < SPLAT_HIGHLIGHT_LIGHTS; i++) {
+			const uint32_t visibility = Math::round(CLAMP(p_visibilities[i], 0.0f, 1.0f) * 31.0f);
+			if (visibility > 0) {
+				packed |= (p_lights[i] << (i * 8)) | (visibility << (16 + i * 5));
+			}
+		}
+		return packed;
+	}
+
 	virtual RID gaussian_splat_allocate() { return RID(); }
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
@@ -265,15 +296,15 @@ public:
 	virtual RID gaussian_splat_baked_light_allocate() { return RID(); }
 	virtual void gaussian_splat_baked_light_initialize(RID p_rid) {}
 	virtual void gaussian_splat_baked_light_free(RID p_rid) {}
-	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks) {}
+	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_highlights) {}
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }
 	virtual void gaussian_splat_instance_free(RID p_instance) {}
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
-	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) {}
+	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) {}
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {}
-	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) {}
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend, float p_highlight_energy, float p_highlight_roughness, float p_highlight_min_gloss) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

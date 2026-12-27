@@ -50,7 +50,7 @@ using PackedSplat = RendererGaussianSplatStorage::PackedSplat;
 using PackedPaint = RendererGaussianSplatStorage::PackedPaint;
 
 // Horizontal squares made of flat, opaque splats. Each one has a center and half of the side.
-static Ref<GaussianSplatData> create_squares(const Vector<Plane> &p_squares) {
+static Ref<GaussianSplatData> create_squares(const Vector<Plane> &p_squares, float p_view_variation = 0.0f) {
 	constexpr float SPACING = 0.05f;
 	Vector<PackedSplat> splats;
 	for (const Plane &square : p_squares) {
@@ -67,6 +67,7 @@ static Ref<GaussianSplatData> create_squares(const Vector<Plane> &p_squares) {
 				splat.rotation = RendererGaussianSplatStorage::pack_rotation(Quaternion());
 				splat.opacity = UINT16_MAX;
 				splat.color[0] = Math::make_half_float(1.0f);
+				splat.sh_scale = Math::make_half_float(p_view_variation);
 				splats.push_back(splat);
 			}
 		}
@@ -77,7 +78,12 @@ static Ref<GaussianSplatData> create_squares(const Vector<Plane> &p_squares) {
 	memcpy(packed.ptrw(), splats.ptr(), packed.size());
 	Ref<GaussianSplatData> data;
 	data.instantiate();
-	data->set_packed_data(splats.size(), 0, packed, Vector<uint8_t>(), AABB(Vector3(-10, -10, -10), Vector3(20, 20, 20)));
+	Vector<uint8_t> sh;
+	if (p_view_variation > 0.0f) {
+		sh.resize(splats.size() * RendererGaussianSplatStorage::get_sh_stride(1));
+		sh.fill(0xEE); // All coefficients are as high as possible.
+	}
+	data->set_packed_data(splats.size(), p_view_variation > 0.0f ? 1 : 0, packed, sh, AABB(Vector3(-10, -10, -10), Vector3(20, 20, 20)));
 	return data;
 }
 
@@ -470,6 +476,75 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 		baked = back_baker.bake(splats, root, nullptr, nullptr, error);
 		REQUIRE(baked.is_valid());
 		CHECK(get_light(baked, source, Vector3()).x == doctest::Approx(1.0).epsilon(0.02));
+	}
+
+	SUBCASE("Highlights") {
+		const Ref<GaussianSplatData> glossy = create_squares({ Plane(0, 0, 0, 1.5) }, 0.125f);
+		splats->set_splats(glossy);
+		splats->set_rotation(Vector3(0, 1, 0));
+		splats->set_scale(Vector3(0.5, 0.5, 0.5));
+		Ref<PlaneMesh> mesh;
+		mesh.instantiate();
+		mesh->set_size(Vector2(10, 10));
+		MeshInstance3D *mesh_instance = memnew(MeshInstance3D);
+		mesh_instance->set_mesh(mesh);
+		add_child(mesh_instance, Vector3(5, 0, 0));
+		OmniLight3D *weak_light = Object::cast_to<OmniLight3D>(light->duplicate());
+		weak_light->set_param(Light3D::PARAM_ENERGY, 0.5);
+		add_child(weak_light, Vector3(5, 2, 0));
+		OmniLight3D *weakest_light = Object::cast_to<OmniLight3D>(light->duplicate());
+		weakest_light->set_param(Light3D::PARAM_ENERGY, 0.1);
+		add_child(weakest_light, Vector3(5, 2, 0));
+
+		Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(baked->get_packed_data().highlights.is_empty());
+
+		splats->set_bake_highlights(true);
+		GaussianSplatLightBaker highlight_baker;
+		baked = highlight_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		const Vector<uint8_t> highlights = baked->get_packed_data().highlights;
+		const uint32_t count = baked->get_packed_data().paint.size() / sizeof(PackedPaint);
+		using HighlightLight = RendererGaussianSplatStorage::HighlightLight;
+		REQUIRE(highlights.size() == 3 * sizeof(HighlightLight) + count * sizeof(uint32_t));
+
+		// Lights are in the space of the splats, where distances are twice as long.
+		const HighlightLight &strong = *reinterpret_cast<const HighlightLight *>(highlights.ptr());
+		CHECK(Vector3(strong.position[0], strong.position[1], strong.position[2]).is_equal_approx(Vector3(0, 4, 0)));
+		CHECK(strong.color[0] * Math::pow(4.0f, -strong.attenuation) == doctest::Approx(3.0 / 2.0));
+		CHECK(strong.inv_range == doctest::Approx(1.0 / 2000.0));
+
+		// The two strongest ones, which are visible from everywhere.
+		const uint32_t *values = reinterpret_cast<const uint32_t *>(highlights.ptr() + 3 * sizeof(HighlightLight));
+		bool all_right = true;
+		for (uint32_t i = 0; i < count; i++) {
+			// 9 coefficients, with 3 for each color.
+			const float gloss = Math::sqrt(3.0f / (4.0f * float(Math::PI)));
+			all_right = all_right && (values[i] & 0x3FFFFFF) == (1 | (2 << 8) | (31 << 16) | (31 << 21)) && Math::abs(int(values[i] >> 26) - int(Math::round(gloss * 63.0f))) <= 1;
+		}
+		CHECK(all_right);
+
+		const Ref<GaussianSplatBakedLight> copy = baked->duplicate();
+		CHECK(copy->get_packed_data().highlights == highlights);
+		CHECK(copy->get_video_memory_size() == baked->get_video_memory_size());
+
+		if (StaticRaycaster::create().is_valid()) {
+			light->set_shadow(true);
+			Ref<BoxMesh> box;
+			box.instantiate();
+			box->set_size(Vector3(1.0, 0.1, 1.0));
+			mesh_instance = memnew(MeshInstance3D);
+			mesh_instance->set_mesh(box);
+			add_child(mesh_instance, Vector3(5, 1, 0));
+			GaussianSplatLightBaker shadow_baker;
+			baked = shadow_baker.bake(splats, root, nullptr, nullptr, error);
+			REQUIRE(baked.is_valid());
+			const Vector<uint8_t> shadowed = baked->get_packed_data().highlights;
+			values = reinterpret_cast<const uint32_t *>(shadowed.ptr() + 3 * sizeof(HighlightLight));
+			// The others don't have shadows.
+			CHECK((values[glossy->get_splat_count() / 2] & 0xFFFF) == (2 | (3 << 8)));
+		}
 	}
 
 	SUBCASE("Shadows") {

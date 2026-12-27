@@ -714,7 +714,7 @@ public:
 
 	FUNCRIDSPLIT(gaussian_splat_baked_light)
 
-	FUNC7(gaussian_splat_baked_light_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &)
+	FUNC8(gaussian_splat_baked_light_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &)
 
 	/* VISIBILITY_NOTIFIER */
 
@@ -996,8 +996,8 @@ public:
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
-	FUNC5(instance_set_gaussian_splat_lighting, RID, const Color &, float, float, float)
-	FUNC4(instance_set_gaussian_splat_baked_light, RID, RID, RID, float)
+	FUNC6(instance_set_gaussian_splat_lighting, RID, const Color &, float, float, float, float)
+	FUNC7(instance_set_gaussian_splat_baked_light, RID, RID, RID, float, float, float, float)
 
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
 	FUNC2(instance_geometry_set_lod_bias, RID, float)

@@ -60,6 +60,8 @@ public:
 		int sh_degree = 0;
 		bool has_normals = false;
 		RID paint_buffer;
+		RID highlight_buffer; // Null if there are none.
+		uint32_t highlight_light_count = 0;
 		// Of the pieces.
 		RID splat_buffer;
 		RID sh_buffer;
@@ -70,11 +72,15 @@ public:
 		RID gaussian_splat;
 		RID baked_lights[2];
 		float baked_light_blend = 0.0f; // How much of the second one there is.
+		float highlight_energy = 1.0f;
+		float highlight_roughness = 0.3f;
+		float highlight_min_gloss = 0.2f;
 		Transform3D transform;
 		uint32_t layer_mask = 1;
 		Color captured_light = Color(1, 1, 1); // Linear.
 		float scene_light_energy = 1.0f;
 		float surface_shading = 0.0f;
+		float captured_reflections = 1.0f; // How much there is of the colors that depend on the view.
 		float lod_bias = 1.0f;
 	};
 
@@ -164,7 +170,7 @@ public:
 	virtual RID gaussian_splat_baked_light_allocate() override;
 	virtual void gaussian_splat_baked_light_initialize(RID p_rid) override;
 	virtual void gaussian_splat_baked_light_free(RID p_rid) override;
-	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks) override;
+	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_highlights) override;
 
 	bool owns_baked_light(RID p_rid) const { return baked_light_owner.owns(p_rid); }
 	// Null if it can't be used for these splats.
@@ -174,9 +180,9 @@ public:
 	virtual void gaussian_splat_instance_free(RID p_instance) override;
 	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) override;
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) override;
-	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading) override;
+	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) override;
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) override;
-	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend) override;
+	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend, float p_highlight_energy, float p_highlight_roughness, float p_highlight_min_gloss) override;
 
 	virtual void set_visible_instances(const PagedArray<RID> *p_instances) override { visible_instances = p_instances; }
 	const PagedArray<RID> *get_visible_instances() const { return visible_instances; }

@@ -1164,6 +1164,8 @@ void GaussianSplatLightBaker::_light_splats_block(uint32_t p_index, void *p_user
 		Vector3 sum;
 		Vector3 deviation_sum;
 		Vector3 product_sum; // Of the brightness and the deviation.
+		float reaching_sum = 0.0f; // Without the direction of the surface.
+		float unblocked_sum = 0.0f;
 		float brightness_sum = 0.0f;
 		float visible = 0.0f;
 		float visible_squared = 0.0f;
@@ -1180,6 +1182,7 @@ void GaussianSplatLightBaker::_light_splats_block(uint32_t p_index, void *p_user
 			Vector3 direction;
 			float distance = 0.0f;
 			Vector3 value = _get_light(light, position, sample.light, direction, distance);
+			const float unblocked = _get_luminance(value);
 			if (has_normal && value != Vector3()) {
 				value *= Math::lerp(1.0f, MAX(float(lit.normal.dot(direction)), 0.0f), surface_shading);
 			}
@@ -1195,6 +1198,8 @@ void GaussianSplatLightBaker::_light_splats_block(uint32_t p_index, void *p_user
 					transmittance *= tracer.get_transmittance(position, direction, cell_size * RAY_OFFSET, distance);
 				}
 				value *= Math::lerp(1.0f, transmittance, light.shadow_opacity);
+				reaching_sum += unblocked * Math::lerp(1.0f, transmittance, light.shadow_opacity);
+				unblocked_sum += unblocked;
 			}
 			visible += transmittance;
 			visible_squared += transmittance * transmittance;
@@ -1217,6 +1222,19 @@ void GaussianSplatLightBaker::_light_splats_block(uint32_t p_index, void *p_user
 		lit.light += sum / count;
 		// Samples are evenly spread and have a deviation of 1, so the covariance is the slope.
 		lit.slope += product_sum / count - deviation_sum * (brightness_sum / count / count);
+
+		uint32_t light_index = &light - lights.ptr() + 1;
+		if (bake_highlights && has_normal && brightness_sum > 0.0f && light_index <= RendererGaussianSplatStorage::MAX_HIGHLIGHT_LIGHTS) {
+			float strength = reaching_sum / count;
+			float visibility = reaching_sum / unblocked_sum;
+			for (int j = 0; j < RendererGaussianSplatStorage::SPLAT_HIGHLIGHT_LIGHTS; j++) {
+				if (strength > lit.highlight_strengths[j]) {
+					SWAP(light_index, lit.highlight_lights[j]);
+					SWAP(strength, lit.highlight_strengths[j]);
+					SWAP(visibility, lit.highlight_visibilities[j]);
+				}
+			}
+		}
 	}
 }
 
@@ -1304,6 +1322,132 @@ bool GaussianSplatLightBaker::_light_splats(uint32_t p_first, float p_from, floa
 		_run(&GaussianSplatLightBaker::_reflect_on_splats_block, count, p_to, p_to, String(), nullptr, nullptr);
 	}
 	return true;
+}
+
+float GaussianSplatLightBaker::_get_view_variation(uint32_t p_splat) const {
+	using Storage = RendererGaussianSplatStorage;
+
+	const Storage::PackedSplat &splat = reinterpret_cast<const Storage::PackedSplat *>(source_data.splats.ptr())[p_splat];
+	const float scale = Math::half_to_float(splat.sh_scale);
+	const int degree = source->get_sh_degree();
+	if (degree == 0 || !(scale > 0.0f)) {
+		return 0.0f;
+	}
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(source_data.sh.ptr() + uint64_t(p_splat) * Storage::get_sh_stride(degree));
+	const uint32_t count = ((degree + 1) * (degree + 1) - 1) * 3;
+	float squared_sum = 0.0f;
+	for (uint32_t i = 0; i < count; i++) {
+		const float value = (float((words[i / 8] >> (i % 8 * 4)) & 15) / Storage::SH_QUANTIZED_MAX - 1.0f) * scale;
+		squared_sum += value * value;
+	}
+	// The functions are orthonormal, so this is how far the color is from its average over all directions.
+	return Math::sqrt(squared_sum / 3.0f / (4.0f * float(Math::PI)));
+}
+
+LocalVector<float> GaussianSplatLightBaker::_find_gloss() const {
+	const Transform3D transform = node->get_global_transform();
+	struct Average {
+		float sum = 0.0f;
+		float weight = 0.0f;
+	};
+	// Surfaces that face different directions don't mix, so there is a grid for each side.
+	HashMap<Vector3i, Average> cells[6];
+	const auto for_each_cell = [&](uint32_t p_splat, auto p_function) {
+		const LitSplat &lit = lit_splats[p_splat];
+		const Vector3 position = transform.xform(Vector3(lit.splat.position[0], lit.splat.position[1], lit.splat.position[2])) / GLOSS_CELL_SIZE;
+		if (lit.normal == Vector3() || !position.is_finite()) {
+			return;
+		}
+		const int axis = lit.normal.abs().max_axis_index();
+		HashMap<Vector3i, Average> &side = cells[axis * 2 + (lit.normal[axis] < 0.0)];
+		const Vector3 base = position.floor();
+		const Vector3 offset = position - base;
+		for (int i = 0; i < 8; i++) {
+			const Vector3i corner(i & 1, (i >> 1) & 1, i >> 2);
+			float weight = 1.0f;
+			for (int j = 0; j < 3; j++) {
+				weight *= corner[j] ? offset[j] : 1.0f - offset[j];
+			}
+			p_function(side, Vector3i(base) + corner, weight);
+		}
+	};
+
+	for (uint32_t i = 0; i < source_count; i++) {
+		const RendererGaussianSplatStorage::PackedSplat &splat = lit_splats[i].splat;
+		// Splats that cover more of the surface matter more.
+		Vector3 scale(RendererGaussianSplatStorage::unpack_scale(splat.scale[0]), RendererGaussianSplatStorage::unpack_scale(splat.scale[1]), RendererGaussianSplatStorage::unpack_scale(splat.scale[2]));
+		scale = scale.min(Vector3(GLOSS_CELL_SIZE, GLOSS_CELL_SIZE, GLOSS_CELL_SIZE));
+		const float area = scale.x * scale.y * scale.z / MAX(scale[scale.min_axis_index()], 1e-20);
+		const float variation = _get_view_variation(i);
+		for_each_cell(i, [&](HashMap<Vector3i, Average> &r_side, const Vector3i &p_cell, float p_weight) {
+			Average &average = r_side[p_cell];
+			average.sum += variation * area * splat.opacity * p_weight;
+			average.weight += area * splat.opacity * p_weight;
+		});
+	}
+
+	LocalVector<float> gloss;
+	gloss.resize_initialized(packed_count);
+	for (uint32_t i = 0; i < packed_count; i++) {
+		Average average;
+		for_each_cell(i, [&](HashMap<Vector3i, Average> &r_side, const Vector3i &p_cell, float p_weight) {
+			const Average *cell = r_side.getptr(p_cell);
+			if (cell && cell->weight > 0.0f) {
+				average.sum += cell->sum / cell->weight * p_weight;
+				average.weight += p_weight;
+			}
+		});
+		if (average.weight > 0.0f) {
+			gloss[i] = MIN(average.sum / average.weight / MAX_GLOSS_VARIATION, 1.0f);
+		}
+	}
+	return gloss;
+}
+
+LocalVector<RendererGaussianSplatStorage::HighlightLight> GaussianSplatLightBaker::_get_highlight_lights() const {
+	const Transform3D to_local = node->get_global_transform().affine_inverse();
+	const float scale = Math::pow(Math::abs(float(to_local.basis.determinant())), 1.0f / 3.0f);
+	LocalVector<RendererGaussianSplatStorage::HighlightLight> result;
+	for (uint32_t i = 0; i < MIN(lights.size(), RendererGaussianSplatStorage::MAX_HIGHLIGHT_LIGHTS); i++) {
+		const Light &light = lights[i];
+		RendererGaussianSplatStorage::HighlightLight highlight = {};
+		const Vector3 position = to_local.xform(light.position);
+		const Vector3 direction = to_local.basis.xform(light.direction).normalized();
+		const Vector3 half_width = to_local.basis.xform(light.area_width * 0.5f);
+		const Vector3 half_height = to_local.basis.xform(light.area_height * 0.5f);
+		Vector3 color = light.color;
+		if (light.area_image.is_valid()) {
+			Vector3 sum;
+			const Size2i image_size = light.area_image->get_size();
+			for (int y = 0; y < image_size.y; y++) {
+				for (int x = 0; x < image_size.x; x++) {
+					const Color pixel = light.area_image->get_pixel(x, y);
+					const Color linear = pixel.srgb_to_linear();
+					sum += Vector3(linear.r, linear.g, linear.b) * pixel.a;
+				}
+			}
+			color *= sum / (image_size.x * image_size.y);
+		}
+		const bool is_directional = light.type == Light::TYPE_DIRECTIONAL;
+		if (!is_directional) {
+			// Distances are different in the space of the splats.
+			color *= Math::pow(scale, light.type == Light::TYPE_AREA ? light.attenuation - 2.0f : light.attenuation);
+		}
+		for (int j = 0; j < 3; j++) {
+			highlight.position[j] = position[j];
+			highlight.color[j] = MAX(color[j], 0.0f);
+			highlight.direction[j] = direction[j];
+			highlight.half_width[j] = half_width[j];
+			highlight.half_height[j] = half_height[j];
+		}
+		highlight.inv_range = is_directional ? 0.0f : 1.0f / (light.range * scale);
+		highlight.attenuation = light.attenuation;
+		highlight.cos_spot_angle = light.cos_spot_angle;
+		highlight.size = is_directional ? light.size : light.size * scale;
+		highlight.inv_spot_attenuation = light.type == Light::TYPE_SPOT ? light.inv_spot_attenuation : 0.0f;
+		result.push_back(highlight);
+	}
+	return result;
 }
 
 uint32_t GaussianSplatLightBaker::_split_splats(uint32_t p_first, uint32_t p_max_count) {
@@ -1410,6 +1554,7 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 	}
 
 	source_count = source->get_splat_count();
+	bake_highlights = node->is_baking_highlights() && use_surfaces && !lights.is_empty();
 	packed_count = source_data.splats.size() / sizeof(PackedSplat);
 	const uint32_t max_split_count = source_count * MAX_SPLIT_GROWTH;
 	const PackedSplat *source_splats = reinterpret_cast<const PackedSplat *>(source_data.splats.ptr());
@@ -1475,6 +1620,19 @@ Ref<GaussianSplatBakedLight> GaussianSplatLightBaker::bake(GaussianSplat3D *p_no
 		paint_write[i].tint = RendererGaussianSplatStorage::pack_tint(tint) | (lit.is_split ? RendererGaussianSplatStorage::PAINT_REPLACED_BIT : 0);
 		// The renderer transforms it like a position, so that it's right again in the scene.
 		paint_write[i].normal = lit.normal != Vector3() ? RendererGaussianSplatStorage::pack_normal(inverse.xform(lit.normal).normalized()) : 0;
+	}
+
+	if (bake_highlights) {
+		const LocalVector<RendererGaussianSplatStorage::HighlightLight> highlight_lights = _get_highlight_lights();
+		const LocalVector<float> gloss = _find_gloss();
+		const uint64_t lights_size = highlight_lights.size() * sizeof(RendererGaussianSplatStorage::HighlightLight);
+		ERR_FAIL_COND_V(data.highlights.resize(lights_size + uint64_t(packed_count + pieces.size()) * sizeof(uint32_t)) != OK, Ref<GaussianSplatBakedLight>());
+		memcpy(data.highlights.ptrw(), highlight_lights.ptr(), lights_size);
+		uint32_t *highlight_write = reinterpret_cast<uint32_t *>(data.highlights.ptrw() + lights_size);
+		for (uint32_t i = 0; i < packed_count + pieces.size(); i++) {
+			const LitSplat &lit = lit_splats[i < packed_count ? i : pieces[i - packed_count]];
+			highlight_write[i] = lit.highlight_lights[0] != 0 ? RendererGaussianSplatStorage::pack_highlight(lit.highlight_lights, lit.highlight_visibilities, gloss[lit.source]) : 0;
+		}
 	}
 
 	LocalVector<RendererGaussianSplatStorage::Chunk> source_chunks;

@@ -26,7 +26,7 @@
 		[/csharp]
 		[/codeblocks]
 		[b]Note:[/b] Each splat has a single color, so baked shadows can't have more detail than the splats. Shadows on plain surfaces can be a bit uneven, as they tend to have large splats. Use real-time lights for small and sharp shadows.
-		[b]Note:[/b] Gaussian splats have no surface normals, so they are lit as if they were always facing the light, unless [member surface_shading] is used. They don't have specular reflections. Light projectors, ambient light and global illumination don't affect them, and shadows on them only get softer with [member Light3D.light_size] or [member Light3D.light_angular_distance] if the light is baked.
+		[b]Note:[/b] Gaussian splats have no surface normals, so they are lit as if they were always facing the light, unless [member surface_shading] is used. They only have specular reflections of baked lights, if [member bake_highlights] is used. Light projectors, ambient light and global illumination don't affect them, and shadows on them only get softer with [member Light3D.light_size] or [member Light3D.light_angular_distance] if the light is baked.
 		[b]Note:[/b] Gaussian splats aren't affected by fog, and only cast shadows on each other when baking light with [member bake_splat_shadows]. They also don't appear in viewports with multiple views, such as when using XR.
 		[b]Note:[/b] Transparent materials are always drawn over Gaussian splats, even when they are behind them.
 		[b]Note:[/b] To light other objects with the colors of the capture, place a [ReflectionProbe] around them. It captures the splats together with the lights that affect them. As this is expensive, use [constant ReflectionProbe.UPDATE_ONCE]. Such a probe doesn't notice when the splats or their lighting change.
@@ -39,6 +39,9 @@
 		</member>
 		<member name="bake_cell_size" type="float" setter="set_bake_cell_size" getter="get_bake_cell_size" default="0.04">
 			The size of the cells that are used to calculate reflected light, in meters. Lower values are more accurate around small objects, but take longer to bake and use more memory while baking: 8 times as much for half the size. This doesn't affect the detail of direct light and its shadows. The size is increased automatically if the scene is too large for it.
+		</member>
+		<member name="bake_highlights" type="bool" setter="set_bake_highlights" getter="is_baking_highlights" default="false">
+			If [code]true[/code], baking light also stores what is needed to show the reflections of the lights on glossy surfaces. They move with the camera, and are blocked by the same meshes as the light. This needs a mesh with the shape of the capture, like [member surface_shading], and uses 4 more bytes of video memory per splat. Only the two strongest lights at each place have a highlight. See also [member highlight_energy], [member highlight_roughness] and [member highlight_min_gloss], which can be changed without baking again.
 		</member>
 		<member name="bake_splat_shadows" type="bool" setter="set_bake_splat_shadows" getter="is_baking_splat_shadows" default="false">
 			If [code]true[/code], splats also cast shadows on other splats when baking light. This is slow, and less accurate than the shadows of a mesh with the shape of the capture. It's meant for captures that don't have such a mesh. If there is one, don't use both, as surfaces would be darker than they should.
@@ -56,6 +59,18 @@
 		</member>
 		<member name="captured_light_energy" type="float" setter="set_captured_light_energy" getter="get_captured_light_energy" default="1.0">
 			Multiplies the original colors of the splats, which include the light that was present during the capture. Lower it to make the scene darker, so that lights in the scene stand out. With [member baked_light], this only has an effect after baking again.
+		</member>
+		<member name="captured_reflections" type="float" setter="set_captured_reflections" getter="get_captured_reflections" default="1.0">
+			How much the colors of the splats change with the direction they are seen from, which is how captures store reflections. As these come from the lights and windows that were there during the capture, a lower value looks better with different lighting. If set to [code]0[/code], splats have the same color from everywhere, which is also slightly faster. This doesn't affect captures without such colors, and doesn't need another bake.
+		</member>
+		<member name="highlight_energy" type="float" setter="set_highlight_energy" getter="get_highlight_energy" default="1.0">
+			Multiplies the brightness of highlights in [member baked_light] and [member second_baked_light]. It has no effect if they were baked without [member bake_highlights].
+		</member>
+		<member name="highlight_min_gloss" type="float" setter="set_highlight_min_gloss" getter="get_highlight_min_gloss" default="0.2">
+			How glossy surfaces have to be to show highlights, which get their full strength at 2.5 times this value. The gloss is estimated from how much the captured colors change with the direction they are seen from. Raise this if fabric or walls have highlights, and lower it if they are missing on polished surfaces. If set to [code]0[/code], everything is glossy. That is the only way to have highlights on captures without such colors.
+		</member>
+		<member name="highlight_roughness" type="float" setter="set_highlight_roughness" getter="get_highlight_roughness" default="0.3">
+			How wide the highlights are, like [member BaseMaterial3D.roughness]. Low values are smaller and brighter, but look uneven as they show the bumps of the mesh. Highlights can't be sharper than the size of the splats.
 		</member>
 		<member name="lod_bias" type="float" setter="set_lod_bias" getter="get_lod_bias" default="1.0">
 			Changes at which distance splats are replaced by fewer and larger ones. Higher values keep more detail, and lower values are faster. Values around [code]0.5[/code] are usually hard to tell apart from [code]1[/code], below [code]0.25[/code] small objects get blurry, and [code]4[/code] is about the same as no level of detail at all. The levels of detail are generated when importing, and are used according to [member Viewport.mesh_lod_threshold], like those of meshes. See also [member ProjectSettings.rendering/gaussian_splatting/max_visible_splats].

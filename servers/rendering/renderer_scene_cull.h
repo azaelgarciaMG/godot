@@ -469,8 +469,12 @@ public:
 		Color captured_light = Color(1, 1, 1); // Linear.
 		float scene_light_energy = 1.0f;
 		float splat_surface_shading = 0.0f;
+		float splat_captured_reflections = 1.0f;
 		RID splat_baked_lights[2];
 		float splat_baked_light_blend = 0.0f;
+		float splat_highlight_energy = 1.0f;
+		float splat_highlight_roughness = 0.3f;
+		float splat_highlight_min_gloss = 0.2f;
 		Scenario *scenario = nullptr;
 		SelfList<Instance> scenario_item;
 
@@ -1080,8 +1084,8 @@ public:
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode);
 
-	virtual void instance_set_gaussian_splat_lighting(RID p_instance, const Color &p_captured_light_color, float p_captured_light_energy, float p_scene_light_energy, float p_surface_shading);
-	virtual void instance_set_gaussian_splat_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend);
+	virtual void instance_set_gaussian_splat_lighting(RID p_instance, const Color &p_captured_light_color, float p_captured_light_energy, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections);
+	virtual void instance_set_gaussian_splat_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend, float p_highlight_energy, float p_highlight_roughness, float p_highlight_min_gloss);
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);

@@ -67,7 +67,7 @@ Ref<GaussianSplatData> GaussianSplat3D::get_splats() const {
 }
 
 void GaussianSplat3D::_update_lighting() {
-	RS::get_singleton()->instance_set_gaussian_splat_lighting(get_instance(), captured_light_color, captured_light_energy, scene_light_energy, surface_shading);
+	RS::get_singleton()->instance_set_gaussian_splat_lighting(get_instance(), captured_light_color, captured_light_energy, scene_light_energy, surface_shading, captured_reflections);
 	update_configuration_warnings();
 }
 
@@ -87,6 +87,15 @@ void GaussianSplat3D::set_captured_light_energy(float p_energy) {
 
 float GaussianSplat3D::get_captured_light_energy() const {
 	return captured_light_energy;
+}
+
+void GaussianSplat3D::set_captured_reflections(float p_amount) {
+	captured_reflections = CLAMP(p_amount, 0.0f, 1.0f);
+	_update_lighting();
+}
+
+float GaussianSplat3D::get_captured_reflections() const {
+	return captured_reflections;
 }
 
 void GaussianSplat3D::set_scene_light_energy(float p_energy) {
@@ -118,7 +127,7 @@ float GaussianSplat3D::get_lod_bias() const {
 }
 
 void GaussianSplat3D::_update_baked_light() {
-	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() ? baked_light->get_rid() : RID(), second_baked_light.is_valid() ? second_baked_light->get_rid() : RID(), baked_light_blend);
+	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() ? baked_light->get_rid() : RID(), second_baked_light.is_valid() ? second_baked_light->get_rid() : RID(), baked_light_blend, highlight_energy, highlight_roughness, highlight_min_gloss);
 }
 
 void GaussianSplat3D::set_baked_light(const Ref<GaussianSplatBakedLight> &p_light) {
@@ -163,6 +172,33 @@ float GaussianSplat3D::get_baked_light_blend() const {
 	return baked_light_blend;
 }
 
+void GaussianSplat3D::set_highlight_energy(float p_energy) {
+	highlight_energy = MAX(p_energy, 0.0f);
+	_update_baked_light();
+}
+
+float GaussianSplat3D::get_highlight_energy() const {
+	return highlight_energy;
+}
+
+void GaussianSplat3D::set_highlight_roughness(float p_roughness) {
+	highlight_roughness = CLAMP(p_roughness, 0.05f, 1.0f);
+	_update_baked_light();
+}
+
+float GaussianSplat3D::get_highlight_roughness() const {
+	return highlight_roughness;
+}
+
+void GaussianSplat3D::set_highlight_min_gloss(float p_gloss) {
+	highlight_min_gloss = CLAMP(p_gloss, 0.0f, 1.0f);
+	_update_baked_light();
+}
+
+float GaussianSplat3D::get_highlight_min_gloss() const {
+	return highlight_min_gloss;
+}
+
 void GaussianSplat3D::set_bake_cell_size(float p_size) {
 	bake_cell_size = MAX(p_size, 0.001f);
 }
@@ -185,6 +221,14 @@ void GaussianSplat3D::set_bake_bounces(int p_bounces) {
 
 int GaussianSplat3D::get_bake_bounces() const {
 	return bake_bounces;
+}
+
+void GaussianSplat3D::set_bake_highlights(bool p_enabled) {
+	bake_highlights = p_enabled;
+}
+
+bool GaussianSplat3D::is_baking_highlights() const {
+	return bake_highlights;
 }
 
 Dictionary GaussianSplat3D::get_light_settings() const {
@@ -239,6 +283,9 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_captured_light_energy", "energy"), &GaussianSplat3D::set_captured_light_energy);
 	ClassDB::bind_method(D_METHOD("get_captured_light_energy"), &GaussianSplat3D::get_captured_light_energy);
 
+	ClassDB::bind_method(D_METHOD("set_captured_reflections", "amount"), &GaussianSplat3D::set_captured_reflections);
+	ClassDB::bind_method(D_METHOD("get_captured_reflections"), &GaussianSplat3D::get_captured_reflections);
+
 	ClassDB::bind_method(D_METHOD("set_scene_light_energy", "energy"), &GaussianSplat3D::set_scene_light_energy);
 	ClassDB::bind_method(D_METHOD("get_scene_light_energy"), &GaussianSplat3D::get_scene_light_energy);
 
@@ -256,6 +303,15 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_baked_light_blend", "blend"), &GaussianSplat3D::set_baked_light_blend);
 	ClassDB::bind_method(D_METHOD("get_baked_light_blend"), &GaussianSplat3D::get_baked_light_blend);
 
+	ClassDB::bind_method(D_METHOD("set_highlight_energy", "energy"), &GaussianSplat3D::set_highlight_energy);
+	ClassDB::bind_method(D_METHOD("get_highlight_energy"), &GaussianSplat3D::get_highlight_energy);
+
+	ClassDB::bind_method(D_METHOD("set_highlight_roughness", "roughness"), &GaussianSplat3D::set_highlight_roughness);
+	ClassDB::bind_method(D_METHOD("get_highlight_roughness"), &GaussianSplat3D::get_highlight_roughness);
+
+	ClassDB::bind_method(D_METHOD("set_highlight_min_gloss", "gloss"), &GaussianSplat3D::set_highlight_min_gloss);
+	ClassDB::bind_method(D_METHOD("get_highlight_min_gloss"), &GaussianSplat3D::get_highlight_min_gloss);
+
 	ClassDB::bind_method(D_METHOD("set_bake_cell_size", "size"), &GaussianSplat3D::set_bake_cell_size);
 	ClassDB::bind_method(D_METHOD("get_bake_cell_size"), &GaussianSplat3D::get_bake_cell_size);
 
@@ -265,11 +321,15 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bake_bounces", "bounces"), &GaussianSplat3D::set_bake_bounces);
 	ClassDB::bind_method(D_METHOD("get_bake_bounces"), &GaussianSplat3D::get_bake_bounces);
 
+	ClassDB::bind_method(D_METHOD("set_bake_highlights", "enabled"), &GaussianSplat3D::set_bake_highlights);
+	ClassDB::bind_method(D_METHOD("is_baking_highlights"), &GaussianSplat3D::is_baking_highlights);
+
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "splats", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatData::get_class_static()), "set_splats", "get_splats");
 
 	ADD_GROUP("Lighting", "");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "captured_light_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_captured_light_color", "get_captured_light_color");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "captured_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_captured_light_energy", "get_captured_light_energy");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "captured_reflections", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_captured_reflections", "get_captured_reflections");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scene_light_energy", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_scene_light_energy", "get_scene_light_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_surface_shading", "get_surface_shading");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_bias", PROPERTY_HINT_RANGE, "0.02,4,0.01,or_greater,exp"), "set_lod_bias", "get_lod_bias");
@@ -279,8 +339,13 @@ void GaussianSplat3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "second_baked_light", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatBakedLight::get_class_static()), "set_second_baked_light", "get_second_baked_light");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "baked_light_blend", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_baked_light_blend", "get_baked_light_blend");
 
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "highlight_energy", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_highlight_energy", "get_highlight_energy");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "highlight_roughness", PROPERTY_HINT_RANGE, "0.05,1,0.01"), "set_highlight_roughness", "get_highlight_roughness");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "highlight_min_gloss", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_highlight_min_gloss", "get_highlight_min_gloss");
+
 	ADD_GROUP("Bake", "bake_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bake_cell_size", PROPERTY_HINT_RANGE, "0.01,0.5,0.001,or_greater,suffix:m"), "set_bake_cell_size", "get_bake_cell_size");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_splat_shadows"), "set_bake_splat_shadows", "is_baking_splat_shadows");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bake_bounces", PROPERTY_HINT_RANGE, "0,16,1"), "set_bake_bounces", "get_bake_bounces");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_highlights"), "set_bake_highlights", "is_baking_highlights");
 }

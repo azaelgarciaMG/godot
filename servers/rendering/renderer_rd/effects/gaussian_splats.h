@@ -171,7 +171,11 @@ class GaussianSplats {
 		float captured_light[3];
 		float baked_light_blend;
 		float captured_tint[3];
-		float pad;
+		float captured_reflections;
+		uint32_t highlight_light_counts; // Of both baked lights, with 16 bits each.
+		float highlight_energy;
+		float highlight_roughness;
+		float highlight_min_gloss;
 	};
 
 	// Must match gaussian_splat_project.glsl.
