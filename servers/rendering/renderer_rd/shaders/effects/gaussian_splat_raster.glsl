@@ -18,7 +18,7 @@ layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE, local_size_z = 1) in;
 #define WINDOW_SIZE (INVOCATION_COUNT * ENTRIES_PER_INVOCATION)
 #define WINDOW_WORDS (WINDOW_SIZE / 32)
 // Pixels count as opaque once this little of what is behind them would be visible.
-#define MAX_TRANSMITTANCE (1.0 / 128.0)
+#define MAX_TRANSMITTANCE (1.0 / 64.0)
 // Pixels only go through the splats overlapping their part of the tile.
 #define SUBTILE_SIZE 8
 #define SUBTILES_PER_SIDE (TILE_SIZE / SUBTILE_SIZE)
