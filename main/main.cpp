@@ -3519,8 +3519,9 @@ Error Main::setup2(bool p_show_boot_logo) {
 
 #ifdef TOOLS_ENABLED
 	// If the editor is running in windowed mode, ensure the window rect fits
-	// the screen in case screen count or position has changed.
-	if (editor && init_windowed) {
+	// the screen in case screen count or position has changed. This needs the position
+	// of the window, which self-fitting windows don't know.
+	if (editor && init_windowed && !DisplayServer::get_singleton()->has_feature(DisplayServerEnums::FEATURE_SELF_FITTING_WINDOWS)) {
 		// We still need to check we are actually in windowed mode, because
 		// certain platform might only support one fullscreen window.
 		if (DisplayServer::get_singleton()->window_get_mode() == DisplayServerEnums::WINDOW_MODE_WINDOWED) {

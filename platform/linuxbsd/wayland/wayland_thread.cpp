@@ -1267,6 +1267,11 @@ void WaylandThread::_wl_registry_on_global_remove(void *data, struct wl_registry
 			if (ss->wl_output_name == name) {
 				registry->wl_outputs.erase(it);
 
+				// We might not get a leave event for a screen that no longer exists.
+				for (KeyValue<DisplayServerEnums::WindowID, WindowState> &pair : registry->wayland_thread->windows) {
+					pair.value.wl_outputs.erase(wl_output);
+				}
+
 				memdelete(ss);
 				wl_output_destroy(wl_output);
 
@@ -5386,6 +5391,31 @@ WaylandThread::ScreenData WaylandThread::screen_get_data(int p_screen) const {
 
 int WaylandThread::get_screen_count() const {
 	return registry.wl_outputs.size();
+}
+
+// Returns the index of the screen that shows the window, or
+// `DisplayServerEnums::INVALID_SCREEN` if the compositor didn't tell us (yet).
+int WaylandThread::window_get_current_screen(DisplayServerEnums::WindowID p_window_id) const {
+	const WindowState *ws = windows.getptr(p_window_id);
+	ERR_FAIL_NULL_V(ws, DisplayServerEnums::INVALID_SCREEN);
+
+	if (ws->wl_outputs.is_empty()) {
+		return DisplayServerEnums::INVALID_SCREEN;
+	}
+
+	// We can't know how much of the window is on each screen. If there are several,
+	// let's stick to the first one that it entered.
+	const struct wl_output *current_output = *ws->wl_outputs.begin();
+
+	int screen = 0;
+	for (const struct wl_output *wl_output : registry.wl_outputs) {
+		if (wl_output == current_output) {
+			return screen;
+		}
+		screen++;
+	}
+
+	return DisplayServerEnums::INVALID_SCREEN;
 }
 
 bool WaylandThread::input_has_touch() const {

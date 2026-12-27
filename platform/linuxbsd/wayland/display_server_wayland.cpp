@@ -1142,9 +1142,17 @@ void DisplayServerWayland::window_set_drop_files_callback(const Callable &p_call
 }
 
 int DisplayServerWayland::window_get_current_screen(DisplayServerEnums::WindowID p_window_id) const {
+	MutexLock mutex_lock(wayland_thread.mutex);
+
 	ERR_FAIL_COND_V(!windows.has(p_window_id), DisplayServerEnums::INVALID_SCREEN);
-	// Standard Wayland APIs don't support getting the screen of a window.
-	return 0;
+
+	if (!windows[p_window_id].created) {
+		return 0;
+	}
+
+	// The compositor only tells us once the window is shown. Until then, let's
+	// assume the first screen.
+	return MAX(0, wayland_thread.window_get_current_screen(p_window_id));
 }
 
 void DisplayServerWayland::window_set_current_screen(int p_screen, DisplayServerEnums::WindowID p_window_id) {
