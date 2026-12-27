@@ -17,15 +17,13 @@ void main() {
 
 layout(set = 0, binding = 0) uniform sampler2D source_color;
 
+#ifndef MODE_DEPTH
 layout(location = 0) out vec4 frag_color;
+#endif
 
 #include "gaussian_splat_inc.glsl"
 
-#ifdef USE_LIGHTING
-
-#include "../area_lights_inc.glsl"
-#include "../light_data_inc.glsl"
-#include "../scene_data_inc.glsl"
+#if defined(USE_LIGHTING) || defined(MODE_DEPTH)
 
 layout(set = 0, binding = 1) uniform usampler2D source_surface;
 
@@ -33,6 +31,22 @@ layout(set = 0, binding = 2, std140) uniform View {
 	SplatView data;
 }
 view;
+
+vec3 get_view_position(vec2 p_coord, float p_distance) {
+	vec4 position = view.data.inv_projection * vec4(p_coord / view.data.half_size - 1.0, 1.0, 1.0);
+	position.xyz /= position.w;
+	bool orthogonal = view.data.projection[2][3] == 0.0;
+	return orthogonal ? vec3(position.xy, -p_distance) : normalize(position.xyz) * p_distance;
+}
+
+#endif
+
+#ifdef USE_LIGHTING
+
+#include "../area_lights_inc.glsl"
+#include "../light_data_inc.glsl"
+#include "../oct_inc.glsl"
+#include "../scene_data_inc.glsl"
 
 // Must match GaussianSplats::LightingSettings.
 struct LightingSettings {
@@ -93,6 +107,14 @@ layout(set = 1, binding = 7) uniform texture2D directional_shadow_atlas;
 layout(set = 1, binding = 8) uniform texture2D area_light_atlas;
 layout(set = 1, binding = 9) uniform sampler shadow_sampler;
 layout(set = 1, binding = 10) uniform sampler linear_sampler_with_mipmaps;
+#ifndef MODE_NORMALS
+layout(set = 1, binding = 11) uniform texture3D volumetric_fog_texture;
+#ifdef USE_RADIANCE_OCTMAP_ARRAY
+layout(set = 1, binding = 12) uniform texture2DArray radiance_octmap;
+#else
+layout(set = 1, binding = 12) uniform texture2D radiance_octmap;
+#endif
+#endif
 
 layout(push_constant, std430) uniform Params {
 	uint cluster_shift;
@@ -102,9 +124,18 @@ layout(push_constant, std430) uniform Params {
 	uint directional_light_count;
 	uint soft_shadow_samples;
 	uint directional_soft_shadow_samples;
-	uint pad;
+	uint fog_flags;
+	float volumetric_fog_inv_length;
+	float volumetric_fog_detail_spread;
+	uint pad[2];
 }
 params;
+
+// Must match GaussianSplats::FogFlags.
+#define FOG_FLAG_ENABLED 1
+#define FOG_FLAG_DEPTH 2
+#define FOG_FLAG_VOLUMETRIC 4
+#define FOG_FLAG_LEGACY_BLENDING 8
 
 // Normals are estimated at half the resolution. Each of them belongs to the first of the pixels it covers.
 #define NORMAL_SCALE 2
@@ -400,13 +431,6 @@ vec3 get_scene_light(vec3 p_position, vec3 p_normal, float p_surface_shading, Li
 	return light;
 }
 
-vec3 get_view_position(vec2 p_coord, float p_distance) {
-	vec4 position = view.data.inv_projection * vec4(p_coord / view.data.half_size - 1.0, 1.0, 1.0);
-	position.xyz /= position.w;
-	bool orthogonal = view.data.projection[2][3] == 0.0;
-	return orthogonal ? vec3(position.xy, -p_distance) : normalize(position.xyz) * p_distance;
-}
-
 #ifdef MODE_NORMALS
 
 // Whether a light can reach a position, without considering shadows.
@@ -632,6 +656,75 @@ vec4 get_estimated_normal(vec3 p_position) {
 	return weight_sum > 0.0 ? vec4(normalize(sum.xyz), sum.w / weight_sum) : vec4(0.0);
 }
 
+// The following functions match the fog of scene_forward_clustered.glsl.
+
+vec3 get_sky_fog_color(vec3 p_position) {
+	vec3 direction = scene_data_block.data.radiance_inverse_xform * p_position;
+	vec2 uv = vec3_to_oct_with_border(direction, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
+	// Always slightly blurred.
+	float roughness = mix(1.0 / MAX_ROUGHNESS_LOD, 1.0, 1.0 - (abs(p_position.z) - scene_data_block.data.z_near) / (scene_data_block.data.z_far - scene_data_block.data.z_near));
+#ifdef USE_RADIANCE_OCTMAP_ARRAY
+	float layer;
+	float blend = modf(roughness * MAX_ROUGHNESS_LOD, layer);
+	vec3 color = textureLod(sampler2DArray(radiance_octmap, linear_sampler_with_mipmaps), vec3(uv, layer), 0.0).rgb;
+	return mix(color, textureLod(sampler2DArray(radiance_octmap, linear_sampler_with_mipmaps), vec3(uv, layer + 1.0), 0.0).rgb, blend);
+#else
+	return textureLod(sampler2D(radiance_octmap, linear_sampler_with_mipmaps), uv, roughness * MAX_ROUGHNESS_LOD).rgb;
+#endif
+}
+
+// Returns the light that fog adds, and how much is left of what is behind it.
+vec4 get_fog(vec3 p_position) {
+	vec3 fog_color = scene_data_block.data.fog_light_color;
+	if (scene_data_block.data.fog_aerial_perspective > 0.0) {
+		fog_color = mix(fog_color, get_sky_fog_color(p_position), scene_data_block.data.fog_aerial_perspective);
+	}
+	if (scene_data_block.data.fog_sun_scatter > 0.001) {
+		vec3 direction = normalize(p_position);
+		for (uint i = 0; i < params.directional_light_count; i++) {
+			float amount = pow(max(dot(direction, directional_lights.data[i].direction), 0.0), 8.0);
+			fog_color += directional_lights.data[i].color * (directional_lights.data[i].energy * amount * scene_data_block.data.fog_sun_scatter);
+		}
+	}
+
+	float fog_amount;
+	if ((params.fog_flags & FOG_FLAG_DEPTH) != 0) {
+		float depth = smoothstep(scene_data_block.data.fog_depth_begin, scene_data_block.data.fog_depth_end, length(p_position));
+		fog_amount = pow(depth, scene_data_block.data.fog_depth_curve) * scene_data_block.data.fog_density;
+	} else {
+		fog_amount = 1.0 - exp(min(0.0, -length(p_position) * scene_data_block.data.fog_density));
+	}
+	if (abs(scene_data_block.data.fog_height_density) >= 0.0001) {
+		float height = dot(scene_data_block.data.inv_view_matrix[1], vec4(p_position, 1.0)) - scene_data_block.data.fog_height;
+		fog_amount = max(1.0 - exp(min(0.0, height * scene_data_block.data.fog_height_density)), fog_amount);
+	}
+	return vec4(fog_color * fog_amount, 1.0 - fog_amount);
+}
+
+vec4 get_volumetric_fog(float p_depth) {
+	vec3 coord = vec3(frag_coord / (view.data.half_size * 2.0), clamp(p_depth * params.volumetric_fog_inv_length, 0.0, 1.0));
+	coord.z = pow(coord.z, params.volumetric_fog_detail_spread);
+	return textureLod(sampler3D(volumetric_fog_texture, linear_sampler_with_mipmaps), coord, 0.0);
+}
+
+vec3 apply_fog(vec3 p_color, vec3 p_position) {
+	vec4 fog = vec4(0.0, 0.0, 0.0, 1.0);
+	if ((params.fog_flags & FOG_FLAG_ENABLED) != 0) {
+		fog = get_fog(p_position);
+	}
+	if ((params.fog_flags & FOG_FLAG_VOLUMETRIC) != 0) {
+		vec4 volumetric_fog = get_volumetric_fog(-p_position.z);
+		if ((params.fog_flags & FOG_FLAG_LEGACY_BLENDING) == 0) {
+			fog = vec4(fog.rgb * volumetric_fog.a + volumetric_fog.rgb, fog.a * volumetric_fog.a);
+		} else if ((params.fog_flags & FOG_FLAG_ENABLED) != 0) {
+			fog = vec4(mix(volumetric_fog.rgb, fog.rgb, volumetric_fog.a), fog.a * volumetric_fog.a);
+		} else {
+			fog = vec4(volumetric_fog.rgb * (1.0 - volumetric_fog.a), volumetric_fog.a);
+		}
+	}
+	return p_color * fog.a + fog.rgb;
+}
+
 #ifdef USE_PAINT
 
 vec4 get_baked_normal() {
@@ -663,7 +756,37 @@ vec4 get_normal(vec3 p_position, LightingSettings p_settings) {
 
 #endif // USE_LIGHTING
 
-#ifdef MODE_NORMALS
+#ifdef MODE_DEPTH
+
+#ifdef USE_MOTION_VECTORS
+layout(location = 0) out vec2 motion_vector;
+
+// From the current view space to the clip space of the previous frame, for each lighting index.
+layout(set = 0, binding = 3, std140) uniform Motion {
+	mat4 data[MAX_LIGHTING_SETTINGS];
+}
+motion;
+#endif
+
+void main() {
+	ivec2 pixel = ivec2(gl_FragCoord.xy);
+	// There can only be one depth, so it's the one of what covers most of the pixel.
+	if (texelFetch(source_color, pixel, 0).a < 0.5) {
+		discard;
+	}
+
+	uint surface = texelFetch(source_surface, pixel, 0).r;
+	vec3 position = get_view_position(gl_FragCoord.xy, uintBitsToFloat(surface));
+	vec4 clip_position = view.data.projection * vec4(position, 1.0);
+	gl_FragDepth = clip_position.z / clip_position.w;
+
+#ifdef USE_MOTION_VECTORS
+	vec4 previous_position = motion.data[surface & LIGHTING_INDEX_MASK] * vec4(position, 1.0);
+	motion_vector = (previous_position.xy / previous_position.w - (clip_position.xy / clip_position.w - view.data.jitter)) * 0.5;
+#endif
+}
+
+#elif defined(MODE_NORMALS)
 
 void main() {
 	frag_color = vec4(0.0);
@@ -694,17 +817,19 @@ void main() {
 	original_color = srgb_to_linear(texelFetch(source_original_color, ivec2(gl_FragCoord.xy), 0).rgb / color.a);
 #endif
 	color.rgb *= settings.captured_light;
+	vec3 position = get_view_position(frag_coord, uintBitsToFloat(surface));
 	if (settings.scene_light_energy > 0.0) {
-		float surface_distance = uintBitsToFloat(surface);
-		vec3 position = get_view_position(frag_coord, surface_distance);
 		vec4 normal = get_normal(position, settings);
 		vec3 scene_light = get_scene_light(position, normal.xyz, settings.surface_shading * normal.w, settings);
 		// Negative lights can't remove more than what is there.
 		color.rgb = max(color.rgb + original_color * scene_light * settings.scene_light_energy, vec3(0.0));
+	}
+	if (params.fog_flags != 0) {
+		color.rgb = apply_fog(color.rgb, position);
 	}
 #endif
 
 	frag_color = vec4(color.rgb * color.a, color.a);
 }
 
-#endif // MODE_NORMALS
+#endif // MODE_DEPTH

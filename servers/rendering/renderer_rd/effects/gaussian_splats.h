@@ -63,6 +63,9 @@ namespace RendererRD {
 // none of them matters. Baked light is part of the colors of the splats, so it doesn't cost anything here. Only when
 // another light reaches them, their color without the baked light is blended too. The normals of splats are baked with
 // it if there is a mesh of the capture, and are estimated from the distance otherwise.
+//
+// The same distance is used for fog. It's also added to the depth of the scene, together with motion vectors, if anything
+// that is rendered after the splats needs them.
 class GaussianSplats {
 	// Entries of bins have 24 bits for the index of the splat.
 	static constexpr uint32_t MAX_SPLATS = 65535 * 256;
@@ -117,7 +120,8 @@ class GaussianSplats {
 		BIN_MODE_MAX,
 	};
 
-	// Variants of the shaders that take part in lighting by the scene.
+	// Variants of the shaders that take part in lighting by the scene. They are also needed without any light if there is
+	// fog, or if something else needs the depth of the splats.
 	enum LightingMode {
 		LIGHTING_MODE_DISABLED,
 		LIGHTING_MODE_ENABLED,
@@ -125,9 +129,13 @@ class GaussianSplats {
 		LIGHTING_MODE_MAX,
 	};
 
-	// The composite shader has the lighting modes, and one that only estimates normals for them.
-	static constexpr int COMPOSITE_MODE_NORMALS = LIGHTING_MODE_MAX;
-	static constexpr int COMPOSITE_MODE_MAX = LIGHTING_MODE_MAX + 1;
+	// The composite shader has the lighting modes, and these.
+	enum CompositeMode {
+		COMPOSITE_MODE_NORMALS = LIGHTING_MODE_MAX, // Only estimates normals for the lighting.
+		COMPOSITE_MODE_DEPTH,
+		COMPOSITE_MODE_DEPTH_AND_MOTION_VECTORS,
+		COMPOSITE_MODE_MAX,
+	};
 	static constexpr int NORMAL_SCALE = 2; // Must match gaussian_splat_composite.glsl.
 
 	// Counters written by the GPU.
@@ -146,6 +154,8 @@ class GaussianSplats {
 		float half_size[2];
 		float near_distance;
 		float pad;
+		float jitter[2];
+		float pad2[2];
 	};
 
 	struct LightingSettings {
@@ -155,6 +165,11 @@ class GaussianSplats {
 		float surface_shading;
 		float captured_light[3];
 		uint32_t use_baked_normals;
+	};
+
+	// From the current view space to the clip space of the previous frame.
+	struct Motion {
+		float matrix[16];
 	};
 
 	// Size of SplatSurface in the shaders, which only has what is needed.
@@ -265,7 +280,18 @@ class GaussianSplats {
 		uint32_t directional_light_count;
 		uint32_t soft_shadow_samples;
 		uint32_t directional_soft_shadow_samples;
-		uint32_t pad;
+		uint32_t fog_flags;
+		float volumetric_fog_inv_length;
+		float volumetric_fog_detail_spread;
+		uint32_t pad[2];
+	};
+
+	// Must match gaussian_splat_composite.glsl.
+	enum FogFlags {
+		FOG_FLAG_ENABLED = 1,
+		FOG_FLAG_DEPTH = 2, // Starts and ends at a certain distance.
+		FOG_FLAG_VOLUMETRIC = 4,
+		FOG_FLAG_LEGACY_BLENDING = 8,
 	};
 
 	// Per-viewport buffers, sized for the splats visible in it.
@@ -291,6 +317,7 @@ class GaussianSplats {
 		RID entry_buffer;
 		// Only used for lighting by the scene.
 		RID lighting_uniform_buffer;
+		RID motion_uniform_buffer;
 		RID surface_buffer;
 
 		Size2i bin_grid;
@@ -377,11 +404,17 @@ class GaussianSplats {
 	void _raster(const Ref<ViewBuffers> &p_buffers, RID p_depth, RID p_dest_color, RID p_dest_surface, RID p_dest_normals, RID p_dest_original_color, const Size2i &p_size);
 	// Lights the splats if there is a surface. Without a texture of estimated normals, the
 	// result are those normals.
-	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_source_color, RID p_source_surface, RID p_source_normals, RID p_source_baked_normals, RID p_source_original_color, RID p_dest_framebuffer);
+	void _composite(const Ref<ViewBuffers> &p_buffers, const RenderDataRD *p_render_data, RID p_shadow_sampler, RID p_radiance_texture, RID p_source_color, RID p_source_surface, RID p_source_normals, RID p_source_baked_normals, RID p_source_original_color, RID p_dest_framebuffer);
+
+	// Where the splats are mostly opaque.
+	void _write_depth(const Ref<ViewBuffers> &p_buffers, RID p_source_color, RID p_source_surface, RID p_dest_framebuffer, bool p_motion_vectors);
+
+	static uint32_t _get_fog_flags(const RenderDataRD *p_render_data);
 
 public:
-	// The resolved framebuffer is optional, and gets the same result as the destination.
-	void render(const RenderDataRD *p_render_data, const PagedArray<RID> &p_instances, RID p_shadow_sampler, RID p_dest_framebuffer, RID p_resolved_framebuffer);
+	// The resolved framebuffer is optional, and gets the same result as the destination. So is the one with the depth,
+	// which starts with the motion vectors if the scene needs them.
+	void render(const RenderDataRD *p_render_data, const PagedArray<RID> &p_instances, RID p_shadow_sampler, RID p_radiance_texture, RID p_dest_framebuffer, RID p_resolved_framebuffer, RID p_depth_framebuffer);
 
 	GaussianSplats(uint32_t p_max_directional_lights);
 	~GaussianSplats();

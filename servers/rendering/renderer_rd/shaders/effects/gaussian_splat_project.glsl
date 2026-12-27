@@ -101,7 +101,7 @@ layout(push_constant, std430) uniform Params {
 	uint sh_stride; // In 32-bit words.
 	uint lighting_index;
 	uint paint_flags;
-	vec3 captured_light; // Only without lighting, which applies it for each pixel.
+	vec3 captured_light; // White if the scene lights the splats too, which applies both for each pixel.
 	float baked_light_blend; // How much of the second baked light there is.
 	vec3 captured_tint;
 	float captured_reflections; // How much there is of the colors that depend on the view.

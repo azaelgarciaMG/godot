@@ -1764,7 +1764,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		scene_render->fog_volume_instance_set_transform(volume->instance, *instance_xform);
 	} else if (p_instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT) {
 		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(p_instance->base_data);
-		RSG::gaussian_splat_storage->gaussian_splat_instance_set_transform(gaussian_splat->instance, *instance_xform);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_transform(gaussian_splat->instance, *instance_xform, p_instance->teleported);
 	} else if (p_instance->base_type == RSE::INSTANCE_OCCLUDER) {
 		if (p_instance->scenario) {
 			RendererSceneOcclusionCull::get_singleton()->scenario_set_instance(p_instance->scenario->self, p_instance->self, p_instance->base, *instance_xform, p_instance->visible);

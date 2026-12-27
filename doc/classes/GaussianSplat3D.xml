@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Displays a [GaussianSplatData] resource, which is usually imported from a PLY file. Gaussian splats represent a captured scene as a large number of soft, semi-transparent ellipsoids with view-dependent colors.
-		Splats are hidden behind opaque geometry, and are drawn before transparent materials. Overlapping [GaussianSplat3D] nodes are sorted correctly with each other.
+		Splats are hidden behind opaque geometry, and hide transparent materials that are behind them. Overlapping [GaussianSplat3D] nodes are sorted correctly with each other.
 		[b]Note:[/b] Gaussian splats are only visible in the Forward+ renderer.
 		The lighting of the capture is part of the colors of the splats. Lights in the scene are added on top of it, including the shadows that other objects cast on the splats. Use [member captured_light_energy] and [member scene_light_energy] to adjust the balance between both.
 		Lights that never change can be baked, so there is no lighting to calculate while rendering. The only cost are up to 12% more splats, as large ones are split where the light changes. This also adds the light that the splats reflect on each other. To do this, set [member Light3D.light_bake_mode] to [constant Light3D.BAKE_STATIC] and use [b]Bake Light[/b] at the top of the 3D editor while the node is selected. Other lights still affect the splats in real time, which only has a cost while they reach them. Meshes only cast baked shadows if [member GeometryInstance3D.gi_mode] is [constant GeometryInstance3D.GI_MODE_STATIC] and they don't have a skeleton. The result is saved as a [GaussianSplatBakedLight], and assigned to [member baked_light]. Bake again after changing static lights and geometry, moving the splats, or changing [member captured_light_color], [member captured_light_energy], [member scene_light_energy] or [member surface_shading].
@@ -27,8 +27,8 @@
 		[/codeblocks]
 		[b]Note:[/b] Each splat has a single color, so baked shadows can't have more detail than the splats. Shadows on plain surfaces can be a bit uneven, as they tend to have large splats. Use real-time lights for small and sharp shadows.
 		[b]Note:[/b] Gaussian splats have no surface normals, so they are lit as if they were always facing the light, unless [member surface_shading] is used. They only have specular reflections of baked lights, if [member bake_highlights] is used. Light projectors, ambient light and global illumination don't affect them, and shadows on them only get softer with [member Light3D.light_size] or [member Light3D.light_angular_distance] if the light is baked.
-		[b]Note:[/b] Gaussian splats aren't affected by fog, and only cast shadows on each other when baking light with [member bake_splat_shadows]. They also don't appear in viewports with multiple views, such as when using XR.
-		[b]Note:[/b] Transparent materials are always drawn over Gaussian splats, even when they are behind them.
+		[b]Note:[/b] Gaussian splats only cast shadows on each other when baking light with [member bake_splat_shadows]. They also don't appear in viewports with multiple views, such as when using XR.
+		[b]Note:[/b] Transparent materials, fog, depth of field and temporal antialiasing use the average distance of the splats at each pixel. Except for fog, this is only done where the splats are mostly opaque. Surfaces of splats aren't perfectly flat, so transparent materials that are too close to them can be partially hidden. Calculating the distance makes the splats a bit slower to render, but only while something needs it.
 		[b]Note:[/b] To light other objects with the colors of the capture, place a [ReflectionProbe] around them. It captures the splats together with the lights that affect them. As this is expensive, use [constant ReflectionProbe.UPDATE_ONCE]. Such a probe doesn't notice when the splats or their lighting change.
 	</description>
 	<tutorials>

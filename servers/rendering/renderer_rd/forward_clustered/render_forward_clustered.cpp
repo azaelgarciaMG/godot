@@ -2463,7 +2463,26 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (use_msaa && (scene_state.used_screen_texture || using_separate_specular || ce_pre_transparent_resolved_color)) {
 			resolved_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(rb->get_internal_texture());
 		}
-		gaussian_splats->render(p_render_data, *visible_gaussian_splats, scene_shader.shadow_sampler, color_only_framebuffer, resolved_framebuffer);
+
+		// Only add the splats to the depth if something still reads it.
+		RID splat_depth_framebuffer;
+		const bool ce_after_splats = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data) || _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
+		const bool using_dof = RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes);
+		if (is_reflection_probe) {
+			if (!render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
+				splat_depth_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(light_storage->reflection_probe_instance_get_depth_texture(p_render_data->reflection_probe));
+			}
+		} else if (motion_vectors_required) {
+			rb->ensure_velocity();
+			splat_depth_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(rb->get_velocity_buffer(use_msaa), use_msaa ? rb->get_depth_msaa() : rb->get_depth_texture());
+		} else if (!render_list[RENDER_LIST_ALPHA].elements.is_empty() || scene_state.used_depth_texture || using_dof || ce_after_splats) {
+			splat_depth_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(use_msaa ? rb->get_depth_msaa() : rb->get_depth_texture());
+		}
+		gaussian_splats->render(p_render_data, *visible_gaussian_splats, scene_shader.shadow_sampler, radiance_texture, color_only_framebuffer, resolved_framebuffer, splat_depth_framebuffer);
+
+		if (use_msaa && splat_depth_framebuffer.is_valid() && (scene_state.used_depth_texture || ce_pre_transparent_resolved_depth)) {
+			resolve_effects->resolve_depth(rb->get_depth_msaa(), rb->get_depth_texture(), rb->get_internal_size(), texture_multisamples[msaa]);
+		}
 	}
 
 	if (rb_data.is_valid() && using_upscaling) {

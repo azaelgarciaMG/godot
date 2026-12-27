@@ -30,6 +30,8 @@ struct SplatView {
 	vec2 half_size; // Half the viewport size, in pixels.
 	float near_distance; // Of the near plane.
 	float pad;
+	vec2 jitter; // Of the projection, in normalized device coordinates.
+	vec2 pad2;
 };
 
 struct ProjectedSplat {

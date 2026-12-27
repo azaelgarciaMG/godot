@@ -78,6 +78,8 @@ public:
 		float highlight_roughness = 0.3f;
 		float highlight_min_gloss = 0.2f;
 		Transform3D transform;
+		Transform3D previous_transform; // Before the frame in which it changed.
+		uint64_t transform_frame = UINT64_MAX;
 		uint32_t layer_mask = 1;
 		Color captured_light = Color(1, 1, 1); // Linear.
 		float scene_light_energy = 1.0f;
@@ -180,7 +182,7 @@ public:
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) override;
 	virtual void gaussian_splat_instance_free(RID p_instance) override;
-	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) override;
+	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform, bool p_teleported) override;
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) override;
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) override;
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) override;
@@ -192,6 +194,8 @@ public:
 	bool owns_gaussian_splat(RID p_rid) const { return gaussian_splat_owner.owns(p_rid); }
 	const GaussianSplat *get_gaussian_splat(RID p_rid) const { return gaussian_splat_owner.get_or_null(p_rid); }
 	const Instance *get_instance(RID p_rid) const { return instance_owner.get_or_null(p_rid); }
+	// Of the last frame.
+	const Transform3D &gaussian_splat_instance_get_previous_transform(const Instance *p_instance) const;
 	Dependency *gaussian_splat_get_dependency(RID p_gaussian_splat) const;
 
 	GaussianSplatStorage();

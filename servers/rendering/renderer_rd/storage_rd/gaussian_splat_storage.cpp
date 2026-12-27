@@ -260,10 +260,21 @@ void GaussianSplatStorage::gaussian_splat_instance_free(RID p_instance) {
 	instance_owner.free(p_instance);
 }
 
-void GaussianSplatStorage::gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {
+void GaussianSplatStorage::gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform, bool p_teleported) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (p_teleported || instance->transform_frame == UINT64_MAX) {
+		instance->previous_transform = p_transform;
+	} else if (instance->transform_frame != frame) {
+		instance->previous_transform = instance->transform;
+	}
+	instance->transform_frame = frame;
 	instance->transform = p_transform;
+}
+
+const Transform3D &GaussianSplatStorage::gaussian_splat_instance_get_previous_transform(const Instance *p_instance) const {
+	return p_instance->transform_frame == RSG::rasterizer->get_frame_number() ? p_instance->previous_transform : p_instance->transform;
 }
 
 void GaussianSplatStorage::gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {

@@ -328,7 +328,7 @@ public:
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }
 	virtual void gaussian_splat_instance_free(RID p_instance) {}
-	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform) {}
+	virtual void gaussian_splat_instance_set_transform(RID p_instance, const Transform3D &p_transform, bool p_teleported) {}
 	virtual void gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {}
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) {}
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {}
