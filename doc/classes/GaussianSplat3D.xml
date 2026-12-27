@@ -35,7 +35,7 @@
 	</tutorials>
 	<members>
 		<member name="bake_bounces" type="int" setter="set_bake_bounces" getter="get_bake_bounces" default="3">
-			How many times light is reflected by the splats when baking. This brightens areas that no light reaches directly, using the original colors of the splats. If set to [code]0[/code], only direct light is baked. Meshes block reflected light, but don't reflect it themselves.
+			How many times light is reflected by the splats when baking. This brightens areas that no light reaches directly, using the original colors of the splats. If set to [code]0[/code], only direct light is baked. Meshes block reflected light, but don't reflect it themselves. Use [member Light3D.light_indirect_energy] to change how much of the light of each light is reflected.
 		</member>
 		<member name="bake_cell_size" type="float" setter="set_bake_cell_size" getter="get_bake_cell_size" default="0.04">
 			The size of the cells that are used to calculate reflected light, in meters. Lower values are more accurate around small objects, but take longer to bake and use more memory while baking: 8 times as much for half the size. This doesn't affect the detail of direct light and its shadows. The size is increased automatically if the scene is too large for it.

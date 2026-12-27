@@ -80,6 +80,7 @@ private:
 		Type type = TYPE_DIRECTIONAL;
 		String name;
 		Vector3 color; // Linear, multiplied by the energy.
+		float indirect_energy = 1.0f; // Multiplies light that is reflected at least once.
 		Vector3 position;
 		Vector3 direction;
 		float size = 0.0f; // Radius, or its tangent for directional lights.

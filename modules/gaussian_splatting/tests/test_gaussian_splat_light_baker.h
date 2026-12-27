@@ -448,6 +448,23 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 			}
 			CHECK(largest_difference < 0.1);
 		}
+
+		// The indirect energy only affects what is reflected.
+		splats->set_bake_bounces(3);
+		light->set_param(Light3D::PARAM_INDIRECT_ENERGY, 2.0);
+		GaussianSplatLightBaker bright_baker;
+		baked = bright_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(get_light(baked, room, ceiling).x == doctest::Approx(previous * 2.0).epsilon(0.03));
+		light->set_param(Light3D::PARAM_INDIRECT_ENERGY, 0.0);
+		GaussianSplatLightBaker dark_baker;
+		baked = dark_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		splats->set_bake_bounces(0);
+		GaussianSplatLightBaker direct_baker;
+		const Ref<GaussianSplatBakedLight> direct = direct_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(direct.is_valid());
+		CHECK(baked->get_packed_data().paint == direct->get_packed_data().paint);
 	}
 
 	SUBCASE("With a mesh") {

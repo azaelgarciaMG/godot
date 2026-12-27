@@ -132,6 +132,7 @@ void GaussianSplatLightBaker::_add_light(Light3D *p_light) {
 	}
 
 	light.color = Vector3(color.r, color.g, color.b) * energy;
+	light.indirect_energy = p_light->get_param(Light3D::PARAM_INDIRECT_ENERGY); // The same with physical units.
 	lights.push_back(light);
 }
 
@@ -646,7 +647,8 @@ void GaussianSplatLightBaker::_bake_direct_block(uint32_t p_index, void *p_userd
 			const Vector3 position = center + sample.cell * cell_size;
 			Vector3 direction;
 			float distance = 0.0f;
-			const Vector3 value = _get_light(light, position, sample.light, direction, distance);
+			// These cells are only used for what surfaces reflect.
+			const Vector3 value = _get_light(light, position, sample.light, direction, distance) * light.indirect_energy;
 			float transmittance = 1.0f;
 			if (value != Vector3()) {
 				// Cells are close enough to the surface to not need all the bias, which would remove the shadows of thin objects.
