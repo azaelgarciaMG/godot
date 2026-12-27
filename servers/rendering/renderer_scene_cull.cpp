@@ -804,7 +804,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				gaussian_splat->instance = RSG::gaussian_splat_storage->gaussian_splat_instance_create(p_base);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_layer_mask(gaussian_splat->instance, instance->layer_mask);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lod_bias(gaussian_splat->instance, instance->lod_bias);
-				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading, instance->splat_captured_reflections);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->splat_captured_light, instance->splat_scene_light_energy, instance->splat_surface_shading, instance->splat_captured_reflections);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_lights[0], instance->splat_baked_lights[1], instance->splat_baked_light_blend, instance->splat_highlight_energy, instance->splat_highlight_roughness, instance->splat_highlight_min_gloss);
 				instance->base_data = gaussian_splat;
 			} break;
@@ -1573,14 +1573,14 @@ void RendererSceneCull::instance_set_gaussian_splat_lighting(RID p_instance, con
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	instance->captured_light = p_captured_light_color.srgb_to_linear() * p_captured_light_energy;
-	instance->scene_light_energy = p_scene_light_energy;
+	instance->splat_captured_light = p_captured_light_color.srgb_to_linear() * p_captured_light_energy;
+	instance->splat_scene_light_energy = p_scene_light_energy;
 	instance->splat_surface_shading = p_surface_shading;
 	instance->splat_captured_reflections = p_captured_reflections;
 
 	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
 		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
-		RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->captured_light, instance->scene_light_energy, instance->splat_surface_shading, instance->splat_captured_reflections);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->splat_captured_light, instance->splat_scene_light_energy, instance->splat_surface_shading, instance->splat_captured_reflections);
 	}
 }
 

@@ -30,7 +30,6 @@
 
 #include "gaussian_splat_lod.h"
 
-#include "core/math/quaternion.h"
 #include "core/object/worker_thread_pool.h"
 
 using Storage = RendererGaussianSplatStorage;

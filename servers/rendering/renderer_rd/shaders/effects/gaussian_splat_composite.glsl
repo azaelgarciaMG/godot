@@ -468,10 +468,6 @@ bool has_scene_light(vec3 p_position, LightingSettings p_settings) {
 	return false;
 }
 
-bool needs_estimated_normal(vec3 p_position, LightingSettings p_settings) {
-	return p_settings.surface_shading > 0.0 && !p_settings.use_baked_normals && has_scene_light(p_position, p_settings);
-}
-
 // Splats only have normals if they were baked, and their shortest axis isn't a good replacement. Instead, this fits
 // a plane to the surface around the pixel, which evens out bumps between splats.
 #define NORMAL_SAMPLES 24
@@ -675,7 +671,7 @@ void main() {
 	uint surface = texelFetch(source_surface, ivec2(frag_coord), 0).r;
 	float surface_distance = uintBitsToFloat(surface);
 	LightingSettings settings = lighting.data[surface & LIGHTING_INDEX_MASK];
-	if (settings.scene_light_energy > 0.0 && needs_estimated_normal(get_view_position(frag_coord, surface_distance), settings)) {
+	if (settings.scene_light_energy > 0.0 && settings.surface_shading > 0.0 && !settings.use_baked_normals && has_scene_light(get_view_position(frag_coord, surface_distance), settings)) {
 		frag_color = estimate_normal(surface_distance);
 	}
 }

@@ -3033,7 +3033,7 @@
 		</member>
 		<member name="rendering/gaussian_splatting/streaming/memory_budget_mb" type="int" setter="" getter="" default="256">
 			The video memory for Gaussian splats, in megabytes. All [GaussianSplatData] resources that are loaded share it. If they don't fit, only the splats that matter for the current view are loaded, and the others are read from the file when the camera gets closer. Meanwhile, a lower level of detail is displayed instead. This also limits the detail if the budget isn't enough for everything in view, but there are never holes.
-			[b]Note:[/b] Only [code].gsplat[/code] files are streamed, which is what importing and baking light result in. Splats from other files, or that were imported with an older version of the engine, are always loaded as a whole, and aren't part of the budget.
+			[b]Note:[/b] Only [code].gsplat[/code] files are streamed, which is what importing results in. Splats from other files, or that were imported with an older version of the engine, are always loaded as a whole, and aren't part of the budget.
 			[b]Note:[/b] Views that are only rendered once can be missing detail, such as those of a [ReflectionProbe] with [constant ReflectionProbe.UPDATE_ONCE] or a [SubViewport] with [constant SubViewport.UPDATE_ONCE]. Use a budget that is large enough for all splats, or render them for longer.
 		</member>
 		<member name="rendering/gl_compatibility/driver" type="String" setter="" getter="" default="&quot;opengl3&quot;">

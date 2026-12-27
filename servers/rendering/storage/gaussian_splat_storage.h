@@ -36,7 +36,6 @@
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
 #include "core/math/vector2.h"
-#include "core/math/vector3i.h"
 #include "core/object/ref_counted.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"

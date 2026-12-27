@@ -2196,7 +2196,7 @@
 			<description>
 				Returns the screen the window specified by [param window_id] is currently positioned on. If the screen overlaps multiple displays, the screen where the window's center is located is returned. See also [method window_set_current_screen]. Returns [constant INVALID_SCREEN] if [param window_id] is invalid.
 				[b]Note:[/b] This method is implemented on Linux (X11/Wayland), macOS, and Windows. On other platforms, this method always returns [code]0[/code].
-				[b]Note:[/b] On Linux (Wayland), the screen is only known shortly after the window is shown. Until then, this method returns [code]0[/code]. If the window overlaps multiple screens, the one that it entered first is returned.
+				[b]Note:[/b] On Linux (Wayland), the screen is only known shortly after the window is shown. Until then, this method returns [code]0[/code]. If the window overlaps multiple screens, one of them is returned, which is usually the one that it entered first.
 			</description>
 		</method>
 		<method name="window_get_flag" qualifiers="const">

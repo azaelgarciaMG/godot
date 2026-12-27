@@ -466,8 +466,8 @@ public:
 		uint32_t visibility_dependencies_depth = 0;
 		float transparency = 0.0f;
 		// Only used by Gaussian splats.
-		Color captured_light = Color(1, 1, 1); // Linear.
-		float scene_light_energy = 1.0f;
+		Color splat_captured_light = Color(1, 1, 1); // Linear.
+		float splat_scene_light_energy = 1.0f;
 		float splat_surface_shading = 0.0f;
 		float splat_captured_reflections = 1.0f;
 		RID splat_baked_lights[2];

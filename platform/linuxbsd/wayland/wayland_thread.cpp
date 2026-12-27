@@ -5404,7 +5404,7 @@ int WaylandThread::window_get_current_screen(DisplayServerEnums::WindowID p_wind
 	}
 
 	// We can't know how much of the window is on each screen. If there are several,
-	// let's stick to the first one that it entered.
+	// let's pick the first one, which only changes when the window leaves a screen.
 	const struct wl_output *current_output = *ws->wl_outputs.begin();
 
 	int screen = 0;
