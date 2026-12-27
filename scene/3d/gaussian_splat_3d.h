@@ -60,6 +60,8 @@ class GaussianSplat3D : public VisualInstance3D {
 	void _splats_changed();
 	void _update_lighting();
 	void _update_baked_light();
+	void _baked_light_changed();
+	void _set_baked_light(Ref<GaussianSplatBakedLight> &r_light, const Ref<GaussianSplatBakedLight> &p_light);
 
 protected:
 	static void _bind_methods();

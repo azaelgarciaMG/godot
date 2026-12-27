@@ -171,6 +171,11 @@ void RendererCompositorRD::initialize() {
 
 uint64_t RendererCompositorRD::frame = 1;
 
+RendererGaussianSplatStorage *RendererCompositorRD::get_gaussian_splat_storage() {
+	// Don't use any memory for splats that are never drawn.
+	return can_draw_gaussian_splats ? gaussian_splat_storage : RendererCompositor::get_gaussian_splat_storage();
+}
+
 void RendererCompositorRD::finalize() {
 	texture_storage->_tex_blit_shader_free();
 	memdelete(scene);
@@ -390,6 +395,7 @@ RendererCompositorRD::RendererCompositorRD() {
 		}
 #ifdef FORWARD_RD_ENABLED
 		scene = memnew(RendererSceneRenderImplementation::RenderForwardClustered());
+		can_draw_gaussian_splats = true;
 #endif // FORWARD_RD_ENABLED
 	}
 

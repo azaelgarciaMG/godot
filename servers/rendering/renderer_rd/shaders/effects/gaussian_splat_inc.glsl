@@ -111,22 +111,23 @@ struct SplatShape {
 	vec2 bounds; // Half size of the axis-aligned bounds, in pixels.
 };
 
+// Precise, because counting and listing the splats of a bin are different shaders that must agree on what overlaps.
 SplatShape get_splat_shape(ProjectedSplat p_splat, float p_opacity) {
-	float extent = min(MAX_EXTENT, sqrt(2.0 * log(max(p_opacity / MIN_ALPHA, 1.0))));
-	float deviation = 1.0 / length(p_splat.major_axis);
+	precise float extent = min(MAX_EXTENT, sqrt(2.0 * log(max(p_opacity / MIN_ALPHA, 1.0))));
+	precise float deviation = 1.0 / length(p_splat.major_axis);
 
-	SplatShape shape;
+	precise SplatShape shape;
 	shape.direction = p_splat.major_axis * deviation;
 	shape.half_size = vec2(deviation, deviation / p_splat.axis_ratio) * extent;
-	vec2 major = shape.direction * shape.half_size.x;
-	vec2 minor = shape.direction * shape.half_size.y;
+	precise vec2 major = shape.direction * shape.half_size.x;
+	precise vec2 minor = shape.direction * shape.half_size.y;
 	shape.bounds = sqrt(vec2(major.x * major.x + minor.y * minor.y, major.y * major.y + minor.x * minor.x));
 	return shape;
 }
 
 // Checks a splat against a square of pixels. Can have false positives next to the corners.
 bool splat_overlaps_square(SplatShape p_shape, vec2 p_offset, float p_half_side) {
-	vec2 axis_offset = abs(vec2(dot(p_offset, p_shape.direction), dot(p_offset, vec2(-p_shape.direction.y, p_shape.direction.x))));
-	float reach = p_half_side * (abs(p_shape.direction.x) + abs(p_shape.direction.y));
+	precise vec2 axis_offset = abs(vec2(dot(p_offset, p_shape.direction), dot(p_offset, vec2(-p_shape.direction.y, p_shape.direction.x))));
+	precise float reach = p_half_side * (abs(p_shape.direction.x) + abs(p_shape.direction.y));
 	return all(lessThanEqual(abs(p_offset), p_shape.bounds + p_half_side)) && all(lessThanEqual(axis_offset, p_shape.half_size + reach));
 }

@@ -36,6 +36,7 @@
 #include "servers/rendering/rendering_server.h"
 
 void GaussianSplat3D::_splats_changed() {
+	_update_baked_light();
 	update_gizmos();
 	update_configuration_warnings();
 }
@@ -127,23 +128,35 @@ float GaussianSplat3D::get_lod_bias() const {
 }
 
 void GaussianSplat3D::_update_baked_light() {
-	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), baked_light.is_valid() ? baked_light->get_rid() : RID(), second_baked_light.is_valid() ? second_baked_light->get_rid() : RID(), baked_light_blend, highlight_energy, highlight_roughness, highlight_min_gloss);
+	// Light that was made for other splats is wrong for these, even if there are as many of them.
+	const RID light = baked_light.is_valid() && baked_light->is_made_for(splats) ? baked_light->get_rid() : RID();
+	const RID second_light = second_baked_light.is_valid() && second_baked_light->is_made_for(splats) ? second_baked_light->get_rid() : RID();
+	RS::get_singleton()->instance_set_gaussian_splat_baked_light(get_instance(), light, second_light, baked_light_blend, highlight_energy, highlight_roughness, highlight_min_gloss);
+}
+
+void GaussianSplat3D::_baked_light_changed() {
+	_update_baked_light();
+	update_configuration_warnings();
+}
+
+void GaussianSplat3D::_set_baked_light(Ref<GaussianSplatBakedLight> &r_light, const Ref<GaussianSplatBakedLight> &p_light) {
+	if (r_light == p_light) {
+		return;
+	}
+	const Callable changed_callback = callable_mp(this, &GaussianSplat3D::_baked_light_changed);
+	if (r_light.is_valid()) {
+		r_light->disconnect_changed(changed_callback);
+	}
+	r_light = p_light;
+	if (r_light.is_valid()) {
+		// Both lights can be the same.
+		r_light->connect_changed(changed_callback, CONNECT_REFERENCE_COUNTED);
+	}
+	_baked_light_changed();
 }
 
 void GaussianSplat3D::set_baked_light(const Ref<GaussianSplatBakedLight> &p_light) {
-	if (baked_light == p_light) {
-		return;
-	}
-	const Callable changed_callback = callable_mp((Node *)this, &Node::update_configuration_warnings);
-	if (baked_light.is_valid()) {
-		baked_light->disconnect_changed(changed_callback);
-	}
-	baked_light = p_light;
-	if (baked_light.is_valid()) {
-		baked_light->connect_changed(changed_callback);
-	}
-	_update_baked_light();
-	update_configuration_warnings();
+	_set_baked_light(baked_light, p_light);
 }
 
 Ref<GaussianSplatBakedLight> GaussianSplat3D::get_baked_light() const {
@@ -151,12 +164,7 @@ Ref<GaussianSplatBakedLight> GaussianSplat3D::get_baked_light() const {
 }
 
 void GaussianSplat3D::set_second_baked_light(const Ref<GaussianSplatBakedLight> &p_light) {
-	if (second_baked_light == p_light) {
-		return;
-	}
-	second_baked_light = p_light;
-	_update_baked_light();
-	update_configuration_warnings();
+	_set_baked_light(second_baked_light, p_light);
 }
 
 Ref<GaussianSplatBakedLight> GaussianSplat3D::get_second_baked_light() const {

@@ -56,6 +56,7 @@ protected:
 
 	RendererRD::Fog *fog = nullptr;
 	RendererRD::GaussianSplatStorage *gaussian_splat_storage = nullptr;
+	bool can_draw_gaussian_splats = false;
 	RendererRD::LightStorage *light_storage = nullptr;
 	RendererRD::MaterialStorage *material_storage = nullptr;
 	RendererRD::MeshStorage *mesh_storage = nullptr;
@@ -131,7 +132,7 @@ public:
 		return scene->get_gi();
 	}
 	virtual RendererFog *get_fog() override { return fog; }
-	virtual RendererGaussianSplatStorage *get_gaussian_splat_storage() override { return gaussian_splat_storage; }
+	virtual RendererGaussianSplatStorage *get_gaussian_splat_storage() override;
 	virtual RendererCanvasRender *get_canvas() override { return canvas; }
 	virtual RendererSceneRender *get_scene() override { return scene; }
 

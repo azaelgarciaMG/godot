@@ -205,7 +205,9 @@ class GaussianSplats {
 	// A chunk on the screen. Its error is relative to the size of the viewport.
 	struct ChunkCandidate {
 		uint32_t index;
+		// Including those that come with the baked light.
 		uint32_t splat_count;
+		uint32_t chunk_count;
 		float error;
 		float parent_error;
 		float min_fade; // See RendererGaussianSplatStorage::get_lod_weight().

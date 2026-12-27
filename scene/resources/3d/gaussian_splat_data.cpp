@@ -32,7 +32,6 @@
 
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
-#include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/storage/gaussian_splat_storage.h"
 
@@ -58,9 +57,9 @@ Error GaussianSplatData::load_file(const String &p_path) {
 	if (new_file.is_null()) {
 		return err;
 	}
-	// Read what the renderer starts with here, as this can be another thread. Nothing is needed without a renderer
-	// that supports splats.
-	if (RenderingDevice::get_singleton()) {
+	// Read what the renderer starts with here, as this can be another thread. Nothing is needed if it doesn't support
+	// splats, and there is no RID then.
+	if (gaussian_splat.is_valid()) {
 		err = new_file->preload(GLOBAL_GET_CACHED(uint64_t, "rendering/gaussian_splatting/streaming/memory_budget_mb") * 1024 * 1024);
 		ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Can't read Gaussian splats from \"%s\".", p_path));
 	}

@@ -39,7 +39,6 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
-#include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 
@@ -213,7 +212,7 @@ void GaussianSplats::_find_chunks(const GaussianSplatStorage::GaussianSplat *p_g
 		}
 		chunk_errors[index] = MIN(p_view.get_error(chunk), parent_error); // Rounding could make it larger otherwise.
 		chunk_min_fades[index] = stream ? MAX(1.0f - stream->details[index], parent_min_fade) : 0.0f;
-		chunk_candidates.push_back({ index, chunk.splat_count, chunk_errors[index], parent_error, chunk_min_fades[index], parent_min_fade });
+		chunk_candidates.push_back({ index, chunk.splat_count, 1, chunk_errors[index], parent_error, chunk_min_fades[index], parent_min_fade });
 	}
 }
 
@@ -224,7 +223,7 @@ float GaussianSplats::_get_max_error(float p_max_error, uint32_t p_max_splats) c
 		for (const ChunkCandidate &candidate : chunk_candidates) {
 			if (candidate.get_weight(p_error) > 0.0f) {
 				splat_count += candidate.splat_count;
-				chunk_count++;
+				chunk_count += candidate.chunk_count;
 			}
 		}
 		return splat_count <= p_max_splats && chunk_count <= MAX_VISIBLE_CHUNKS;
@@ -582,6 +581,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 				ChunkCandidate &candidate = chunk_candidates[j];
 				for (uint32_t k = _find_light_chunk(baked_light->chunks, candidate.index); k < baked_light->chunks.size() && baked_light->chunks[k].chunk == candidate.index; k++) {
 					candidate.splat_count += baked_light->chunks[k].splat_count;
+					candidate.chunk_count++;
 				}
 			}
 		}
@@ -625,7 +625,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 			if (weight <= 0.0f) {
 				continue;
 			}
-			if (candidate.splat_count > MAX_SPLATS - total_count || visible_chunks.size() + light_chunk_count >= MAX_VISIBLE_CHUNKS) {
+			if (candidate.splat_count > MAX_SPLATS - total_count || visible_chunks.size() + light_chunk_count + candidate.chunk_count > MAX_VISIBLE_CHUNKS) {
 				WARN_PRINT_ONCE(vformat("Too many Gaussian splats in view, only %d can be rendered at once. Some will be missing.", MAX_SPLATS));
 				break;
 			}
@@ -792,7 +792,8 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		}
 		RID highlight_buffers[2] = { empty_buffer, empty_buffer };
 		uint32_t highlight_light_counts = 0;
-		if (batch.instance->highlight_energy > 0.0f) {
+		const float highlight_energy = batch.instance->highlight_energy * batch.instance->scene_light_energy;
+		if (highlight_energy > 0.0f) {
 			for (int i = 0; i < 2; i++) {
 				const GaussianSplatStorage::BakedLight *baked_light = range.baked_light ? (i == 0 ? range.baked_light : nullptr) : batch.baked_lights[i];
 				if (baked_light && baked_light->highlight_light_count > 0) {
@@ -823,7 +824,7 @@ void GaussianSplats::render(const RenderDataRD *p_render_data, const PagedArray<
 		push_constant.baked_light_blend = batch.baked_light_blend;
 		push_constant.captured_reflections = batch.instance->captured_reflections;
 		push_constant.highlight_light_counts = highlight_light_counts;
-		push_constant.highlight_energy = batch.instance->highlight_energy * batch.instance->scene_light_energy;
+		push_constant.highlight_energy = highlight_energy;
 		push_constant.highlight_roughness = batch.instance->highlight_roughness;
 		push_constant.highlight_min_gloss = batch.instance->highlight_min_gloss;
 		push_constant.captured_light[0] = use_lighting ? 1.0f : batch.captured_light.r;
