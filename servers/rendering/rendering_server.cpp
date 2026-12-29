@@ -3262,6 +3262,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
 	ClassDB::bind_method(D_METHOD("instance_set_gaussian_splat_lighting", "instance", "captured_light_color", "captured_light_energy", "scene_light_energy", "surface_shading", "captured_reflections"), &RenderingServer::instance_set_gaussian_splat_lighting, DEFVAL(1.0));
 	ClassDB::bind_method(D_METHOD("instance_set_gaussian_splat_baked_light", "instance", "baked_light", "second_baked_light", "blend", "highlight_energy", "highlight_roughness", "highlight_min_gloss"), &RenderingServer::instance_set_gaussian_splat_baked_light, DEFVAL(RID()), DEFVAL(0.0), DEFVAL(1.0), DEFVAL(0.3), DEFVAL(0.2));
+	ClassDB::bind_method(D_METHOD("instance_set_gaussian_splat_relief", "instance", "height_texture", "paint_texture", "area", "depth"), &RenderingServer::instance_set_gaussian_splat_relief);
 
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lightmap", "instance", "lightmap", "lightmap_uv_scale", "lightmap_slice"), &RenderingServer::instance_geometry_set_lightmap);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lod_bias", "instance", "lod_bias"), &RenderingServer::instance_geometry_set_lod_bias);

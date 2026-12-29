@@ -806,6 +806,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lod_bias(gaussian_splat->instance, instance->lod_bias);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_lighting(gaussian_splat->instance, instance->splat_captured_light, instance->splat_scene_light_energy, instance->splat_surface_shading, instance->splat_captured_reflections);
 				RSG::gaussian_splat_storage->gaussian_splat_instance_set_baked_light(gaussian_splat->instance, instance->splat_baked_lights[0], instance->splat_baked_lights[1], instance->splat_baked_light_blend, instance->splat_highlight_energy, instance->splat_highlight_roughness, instance->splat_highlight_min_gloss);
+				RSG::gaussian_splat_storage->gaussian_splat_instance_set_relief(gaussian_splat->instance, instance->splat_relief_heights, instance->splat_relief_paint, instance->splat_relief_area, instance->splat_relief_depth);
 				instance->base_data = gaussian_splat;
 			} break;
 			case RSE::INSTANCE_VISIBLITY_NOTIFIER: {
@@ -1601,6 +1602,25 @@ void RendererSceneCull::instance_set_gaussian_splat_baked_light(RID p_instance, 
 	}
 }
 
+void RendererSceneCull::instance_set_gaussian_splat_relief(RID p_instance, RID p_height_texture, RID p_paint_texture, const Transform3D &p_area, float p_depth) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	const bool has_new_aabb = instance->splat_relief_depth != p_depth;
+	instance->splat_relief_heights = p_height_texture;
+	instance->splat_relief_paint = p_paint_texture;
+	instance->splat_relief_area = p_area;
+	instance->splat_relief_depth = p_depth;
+
+	if (instance->base_type == RSE::INSTANCE_GAUSSIAN_SPLAT && instance->base_data) {
+		InstanceGaussianSplatData *gaussian_splat = static_cast<InstanceGaussianSplatData *>(instance->base_data);
+		RSG::gaussian_splat_storage->gaussian_splat_instance_set_relief(gaussian_splat->instance, p_height_texture, p_paint_texture, p_area, p_depth);
+		if (has_new_aabb) {
+			_instance_queue_update(instance, true);
+		}
+	}
+}
+
 void RendererSceneCull::instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
@@ -2116,7 +2136,7 @@ void RendererSceneCull::_update_instance_aabb(Instance *p_instance) const {
 			new_aabb = RSG::fog->fog_volume_get_aabb(p_instance->base);
 		} break;
 		case RSE::INSTANCE_GAUSSIAN_SPLAT: {
-			new_aabb = RSG::gaussian_splat_storage->gaussian_splat_get_aabb(p_instance->base);
+			new_aabb = RSG::gaussian_splat_storage->gaussian_splat_get_aabb(p_instance->base).grow(Math::abs(p_instance->splat_relief_depth));
 		} break;
 		case RSE::INSTANCE_VISIBLITY_NOTIFIER: {
 			new_aabb = RSG::utilities->visibility_notifier_get_aabb(p_instance->base);

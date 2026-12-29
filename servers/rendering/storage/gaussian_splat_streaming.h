@@ -53,6 +53,8 @@ struct GaussianSplatView {
 	}
 
 	void setup(const Projection &p_projection, const Transform3D &p_model_view, bool p_orthogonal, float p_z_near, float p_z_far, float p_lod_bias);
+	// Also sees chunks that are this far outside.
+	void grow(float p_distance);
 
 	// Takes the planes that cross a chunk around this one, and returns those that cross this one.
 	_FORCE_INLINE_ bool is_visible(const RendererGaussianSplatStorage::Chunk &p_chunk, uint8_t p_planes, uint8_t &r_crossed_planes) const {

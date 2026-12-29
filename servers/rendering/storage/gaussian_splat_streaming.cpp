@@ -71,6 +71,12 @@ void GaussianSplatView::setup(const Projection &p_projection, const Transform3D 
 	}
 }
 
+void GaussianSplatView::grow(float p_distance) {
+	for (float *plane : planes) {
+		plane[3] += p_distance * Math::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
+	}
+}
+
 uint32_t GaussianSplatStream::get_child_count(uint32_t p_chunk) const {
 	uint32_t count = 0;
 	for (uint32_t i = first_children[p_chunk]; i != NONE; i = next_siblings[i]) {

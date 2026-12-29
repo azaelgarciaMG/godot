@@ -347,6 +347,7 @@ public:
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) {}
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) {}
 	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend, float p_highlight_energy, float p_highlight_roughness, float p_highlight_min_gloss) {}
+	virtual void gaussian_splat_instance_set_relief(RID p_instance, RID p_height_texture, RID p_paint_texture, const Transform3D &p_area, float p_depth) {}
 
 	// Instances that survived culling for the view about to be rendered. Set right before the scene is
 	// rendered and cleared right after, so the scene renderer interface doesn't need to know about splats.

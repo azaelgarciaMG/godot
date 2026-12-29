@@ -93,6 +93,18 @@ layout(set = 1, binding = 5, std430) restrict readonly buffer SecondHighlights {
 }
 second_highlights;
 
+#ifdef USE_RELIEF
+layout(set = 2, binding = 0) uniform sampler2D relief_heights;
+layout(set = 2, binding = 1) uniform sampler2D relief_paint;
+
+// Must match GaussianSplatStorage::ReliefUBO.
+layout(set = 2, binding = 2, std140) uniform Relief {
+	vec4 to_area[3]; // Rows of a 3x4 matrix. Inside of the area, all coordinates are between -0.5 and 0.5.
+	vec4 offset; // Of a height of 1, in the space of the splat cloud.
+}
+relief;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	vec4 model_view[3]; // Rows of a 3x4 matrix.
 	vec3 camera_position; // In the space of the splat cloud.
@@ -319,6 +331,31 @@ mat3 quaternion_to_matrix(vec4 q) {
 			xz + w.y, yz - w.x, 1.0 - xx - yy);
 }
 
+#ifdef USE_RELIEF
+// Takes the texture as a function that moves the points of a splat, and approximates it by a linear one that keeps the splat
+// a Gaussian. Returns the height at its center, and how it changes along the axes of the splat cloud.
+float get_relief(vec2 p_uv, mat3 p_shape, out vec3 r_gradient) {
+	vec3 axis_x = relief.to_area[0].xyz;
+	vec3 axis_y = -relief.to_area[1].xyz;
+	vec2 texel = 1.0 / vec2(textureSize(relief_heights, 0));
+	// Large splats don't follow details that are smaller than them.
+	vec2 deviation = vec2(length(axis_x * p_shape), length(axis_y * p_shape));
+	vec2 reach = max(deviation, texel);
+
+	float middle = textureLod(relief_heights, p_uv, 0.0).r;
+	vec2 before = vec2(textureLod(relief_heights, p_uv - vec2(reach.x, 0.0), 0.0).r, textureLod(relief_heights, p_uv - vec2(0.0, reach.y), 0.0).r);
+	vec2 after = vec2(textureLod(relief_heights, p_uv + vec2(reach.x, 0.0), 0.0).r, textureLod(relief_heights, p_uv + vec2(0.0, reach.y), 0.0).r);
+	vec2 slope = (after - before) / (2.0 * reach);
+	r_gradient = axis_x * slope.x + axis_y * slope.y;
+
+	vec2 weight = deviation / reach;
+	float height = middle + 0.5 * dot(before + after - 2.0 * middle, weight * weight);
+	vec2 low = min(before, after);
+	vec2 high = max(before, after);
+	return clamp(height, min(middle, min(low.x, low.y)), max(middle, max(high.x, high.y)));
+}
+#endif
+
 void main() {
 	VisibleChunk chunk = visible_chunks.data[params.first_chunk + gl_WorkGroupID.x];
 	if (gl_LocalInvocationIndex >= chunk.splat_count) {
@@ -367,6 +404,33 @@ void main() {
 	}
 
 	vec4 position = vec4(splat.position, 1.0);
+	mat3 shape_axes = quaternion_to_matrix(unpack_rotation(splat.rotation));
+	vec3 scale = exp2(mix(vec3(MIN_LOG_SCALE), vec3(MAX_LOG_SCALE), vec3(unpackUnorm2x16(splat.scale_xy), scale_z_opacity.x)));
+#ifdef USE_RELIEF
+	vec3 relief_tint = vec3(1.0);
+	float relief_priority = 0.0;
+	vec3 area_position = vec3(dot(relief.to_area[0], position), dot(relief.to_area[1], position), dot(relief.to_area[2], position));
+	if (all(lessThan(abs(area_position), vec3(0.5)))) {
+		vec2 uv = vec2(area_position.x, -area_position.y) + 0.5;
+		vec4 area_paint = textureLod(relief_paint, uv, 0.0);
+		opacity *= clamp(area_paint.a, 0.0, 1.0);
+		if (opacity <= MIN_ALPHA) {
+			return;
+		}
+		relief_tint = area_paint.rgb;
+
+		vec3 gradient;
+		float height = get_relief(uv, mat3(shape_axes[0] * scale.x, shape_axes[1] * scale.y, shape_axes[2] * scale.z), gradient);
+		relief_priority = textureLod(relief_heights, uv, 0.0).g * length(relief.offset.xyz * mat3(params.model_view[0].xyz, params.model_view[1].xyz, params.model_view[2].xyz));
+		position.xyz += relief.offset.xyz * height;
+		shape_axes += outerProduct(relief.offset.xyz, gradient * shape_axes);
+		if (splat_paint.y != 0) {
+			vec3 normal = unpack_normal(splat_paint.y);
+			float stretch = 1.0 + dot(gradient, relief.offset.xyz);
+			splat_paint.y = pack_normal(normalize(normal - gradient * (dot(relief.offset.xyz, normal) / (abs(stretch) < 1e-3 ? 1e-3 : stretch))));
+		}
+	}
+#endif
 	vec3 view_position = vec3(dot(params.model_view[0], position), dot(params.model_view[1], position), dot(params.model_view[2], position));
 	vec4 clip = view.data.projection * vec4(view_position, 1.0);
 
@@ -377,8 +441,7 @@ void main() {
 	vec3 ndc = clip.xyz / clip.w;
 
 	// Factor of the view-space covariance, which is `transform * transpose(transform)`.
-	mat3 transform = transpose(mat3(params.model_view[0].xyz, params.model_view[1].xyz, params.model_view[2].xyz)) * quaternion_to_matrix(unpack_rotation(splat.rotation));
-	vec3 scale = exp2(mix(vec3(MIN_LOG_SCALE), vec3(MAX_LOG_SCALE), vec3(unpackUnorm2x16(splat.scale_xy), scale_z_opacity.x)));
+	mat3 transform = transpose(mat3(params.model_view[0].xyz, params.model_view[1].xyz, params.model_view[2].xyz)) * shape_axes;
 	transform[0] *= scale.x;
 	transform[1] *= scale.y;
 	transform[2] *= scale.z;
@@ -429,7 +492,8 @@ void main() {
 		return;
 	}
 
-	vec3 direction_from_camera = normalize(position.xyz - params.camera_position);
+	bool orthogonal = view.data.projection[2][3] == 0.0;
+	vec3 direction_from_camera = normalize(orthogonal ? -params.model_view[2].xyz : position.xyz - params.camera_position);
 	vec2 color_b_sh_scale = unpackHalf2x16(splat.color_b_sh_scale);
 	vec3 constant_color = vec3(unpackHalf2x16(splat.color_rg), color_b_sh_scale.x);
 	vec3 color = evaluate_color(chunk.first_sh + gl_LocalInvocationIndex * params.sh_stride, constant_color, color_b_sh_scale.y * params.captured_reflections, direction_from_camera);
@@ -439,6 +503,10 @@ void main() {
 		color = (color + 0.055) * tint - 0.055;
 	}
 	color = max(color, vec3(0.0));
+#ifdef USE_RELIEF
+	color *= relief_tint;
+	original_color *= relief_tint;
+#endif
 
 	// Light that doesn't depend on the pixel is applied here. The curve of sRGB is a power of a linear
 	// function, except for very dark colors, so this looks the same as lighting the blended color.
@@ -466,7 +534,6 @@ void main() {
 #ifdef USE_LIGHTING
 	// Most splats are flat and lie on a surface. This follows its slope, by taking the average distance of
 	// the Gaussian at each pixel.
-	bool orthogonal = view.data.projection[2][3] == 0.0;
 	vec3 distance_axis = (orthogonal ? vec3(0.0, 0.0, -1.0) : view_position / view_distance) * transform;
 	vec2 covariance = vec2(dot(distance_axis, pixel_x), dot(distance_axis, pixel_y));
 	vec2 slope = vec2(c * covariance.x - b * covariance.y, a * covariance.y - b * covariance.x) / (a * c - b * b);
@@ -494,6 +561,10 @@ void main() {
 #endif
 	// Distances are positive, so their bits sort like the values. Starting at the near plane, 24 bits are enough
 	// for a relative precision of 1/524288 at any distance.
-	uint key = floatBitsToUint(max(view_distance, view.data.near_distance)) - floatBitsToUint(view.data.near_distance);
+	float sort_distance = view_distance;
+#ifdef USE_RELIEF
+	sort_distance -= relief_priority;
+#endif
+	uint key = floatBitsToUint(max(sort_distance, view.data.near_distance)) - floatBitsToUint(view.data.near_distance);
 	sort_buffer.data[output_index] = uvec2(key >> 4, output_index);
 }

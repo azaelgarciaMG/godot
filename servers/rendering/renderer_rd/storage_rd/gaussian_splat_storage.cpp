@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -324,7 +325,11 @@ RID GaussianSplatStorage::gaussian_splat_instance_create(RID p_gaussian_splat) {
 }
 
 void GaussianSplatStorage::gaussian_splat_instance_free(RID p_instance) {
-	ERR_FAIL_COND(!instance_owner.owns(p_instance));
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	if (instance->relief_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance->relief_buffer);
+	}
 	instance_owner.free(p_instance);
 }
 
@@ -416,6 +421,33 @@ void GaussianSplatStorage::gaussian_splat_instance_set_baked_light(RID p_instanc
 	instance->highlight_energy = p_highlight_energy;
 	instance->highlight_roughness = p_highlight_roughness;
 	instance->highlight_min_gloss = p_highlight_min_gloss;
+}
+
+void GaussianSplatStorage::gaussian_splat_instance_set_relief(RID p_instance, RID p_height_texture, RID p_paint_texture, const Transform3D &p_area, float p_depth) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->relief_heights = p_height_texture;
+	instance->relief_paint = p_paint_texture;
+	if ((p_height_texture.is_null() && p_paint_texture.is_null()) || p_area.basis.determinant() == 0.0) {
+		instance->relief_depth = 0.0f;
+		if (instance->relief_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(instance->relief_buffer);
+			instance->relief_buffer = RID();
+		}
+		return;
+	}
+	instance->relief_depth = Math::abs(p_depth);
+
+	ReliefUBO relief = {};
+	MaterialStorage::store_transform_transposed_3x4(p_area.affine_inverse(), relief.to_area);
+	const Vector3 offset = p_area.basis.get_column(2).normalized() * p_depth;
+	for (int i = 0; i < 3; i++) {
+		relief.offset[i] = offset[i];
+	}
+	if (instance->relief_buffer.is_null()) {
+		instance->relief_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(ReliefUBO));
+	}
+	RD::get_singleton()->buffer_update(instance->relief_buffer, 0, sizeof(ReliefUBO), &relief);
 }
 
 void GaussianSplatStorage::_run_stream_job(void *p_job) {

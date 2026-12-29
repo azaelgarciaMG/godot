@@ -444,6 +444,28 @@ static GaussianSplatView create_view(const Vector3 &p_position, const Vector3 &p
 	return view;
 }
 
+TEST_CASE("[GaussianSplatting] See splats that move out of their chunk") {
+	const GaussianSplatView view = create_view(Vector3(0, 0, 0), Vector3(0, 1, 0));
+	GaussianSplatView grown_view = view;
+	grown_view.grow(0.5f);
+	const auto sees = [](const GaussianSplatView &p_view, const Vector3 &p_position) {
+		Chunk chunk;
+		for (int i = 0; i < 3; i++) {
+			chunk.position[i] = p_position[i];
+			chunk.size[i] = 0.0f;
+		}
+		uint8_t planes;
+		return p_view.is_visible(chunk, GaussianSplatView::ALL_PLANES, planes);
+	};
+	for (const Vector3 &behind : { Vector3(0, -0.4, 0), Vector3(0, 100.4, 0) }) {
+		CHECK_FALSE(sees(view, behind));
+		CHECK(sees(grown_view, behind));
+	}
+	CHECK(sees(view, Vector3(0, 5, 0)));
+	CHECK_FALSE(sees(grown_view, Vector3(0, -0.6, 0)));
+	CHECK_FALSE(sees(grown_view, Vector3(0, 100.6, 0)));
+}
+
 TEST_CASE("[GaussianSplatting] Stream splats") {
 	const String path = TestUtils::get_temp_path("stream.gsplat");
 	constexpr uint32_t COUNT = 256 * 90 + 7;

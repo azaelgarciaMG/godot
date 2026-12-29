@@ -342,7 +342,7 @@ class GaussianSplats {
 	struct {
 		GaussianSplatProjectShaderRD shader;
 		RID shader_version;
-		RID pipelines[LIGHTING_MODE_MAX];
+		RID pipelines[LIGHTING_MODE_MAX * 2]; // The second half is for clouds with a relief.
 	} project;
 
 	struct {

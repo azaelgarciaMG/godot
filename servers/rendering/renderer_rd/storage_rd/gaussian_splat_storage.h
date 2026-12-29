@@ -104,6 +104,18 @@ public:
 		float surface_shading = 0.0f;
 		float captured_reflections = 1.0f; // How much there is of the colors that depend on the view.
 		float lod_bias = 1.0f;
+		// Moves and paints the splats in an area. Without a buffer, there is none.
+		RID relief_buffer; // ReliefUBO.
+		RID relief_heights;
+		RID relief_paint;
+		float relief_depth = 0.0f; // How far splats can move.
+	};
+
+	// Must match gaussian_splat_project.glsl.
+	struct ReliefUBO {
+		float to_area[12];
+		float offset[3];
+		float pad;
 	};
 
 private:
@@ -208,6 +220,7 @@ public:
 	virtual void gaussian_splat_instance_set_lighting(RID p_instance, const Color &p_captured_light, float p_scene_light_energy, float p_surface_shading, float p_captured_reflections) override;
 	virtual void gaussian_splat_instance_set_lod_bias(RID p_instance, float p_lod_bias) override;
 	virtual void gaussian_splat_instance_set_baked_light(RID p_instance, RID p_baked_light, RID p_second_baked_light, float p_blend, float p_highlight_energy, float p_highlight_roughness, float p_highlight_min_gloss) override;
+	virtual void gaussian_splat_instance_set_relief(RID p_instance, RID p_height_texture, RID p_paint_texture, const Transform3D &p_area, float p_depth) override;
 
 	virtual void set_visible_instances(const PagedArray<RID> *p_instances) override { visible_instances = p_instances; }
 	const PagedArray<RID> *get_visible_instances() const { return visible_instances; }

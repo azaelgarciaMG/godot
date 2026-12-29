@@ -2129,6 +2129,23 @@
 				Sets how much light the Gaussian splats of the instance keep from the capture, and how they receive light from the scene. Equivalent to [member GaussianSplat3D.captured_light_color], [member GaussianSplat3D.captured_light_energy], [member GaussianSplat3D.scene_light_energy], [member GaussianSplat3D.surface_shading] and [member GaussianSplat3D.captured_reflections].
 			</description>
 		</method>
+		<method name="instance_set_gaussian_splat_relief">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="height_texture" type="RID" />
+			<param index="2" name="paint_texture" type="RID" />
+			<param index="3" name="area" type="Transform3D" />
+			<param index="4" name="depth" type="float" />
+			<description>
+				Moves and paints the Gaussian splats of the instance that are inside of a box, for example to let a shape swell out of a wall. Everything is in the space of the instance.
+				[param area] is the box, where the length of each axis is its full size. The textures cover it along the X and Y axes, with their top at positive Y. Splats move along the Z axis.
+				The red channel of [param height_texture] is how far, as a part of [param depth]. It can be negative too, but splats that move farther than [param depth] can disappear at the borders of the screen. Splats also tilt and stretch with the slope of the heights. Details that are smaller than a splat are smoothed out. Use a texture with floating-point numbers for smooth slopes.
+				The green channel of [param height_texture] is how much closer to the camera splats count when they are sorted, also as a part of [param depth]. With it, they cover others that are only slightly in front of them, like the haze that captured surfaces often have.
+				The colors of [param paint_texture] multiply those of the splats, both sRGB-encoded, and its alpha channel multiplies their opacity. Hidden splats take almost no time.
+				Either texture can be an empty RID to only use the other one. There is no relief if both are empty. The textures can change at any time, so this only has to be called again to use other ones.
+				[b]Note:[/b] Splats look best if they are smaller than the details of the height texture and close to each other. If those of a captured scene are too large, add a separate cloud of small ones in front of them.
+			</description>
+		</method>
 		<method name="instance_set_ignore_culling">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
