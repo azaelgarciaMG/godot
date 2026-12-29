@@ -63,6 +63,9 @@ class StaticRaycaster;
 // - Large splats are split where the light changes, and the new ones get their own light. The splats themselves don't
 //   change, as other lights can use them too. Instead, the result includes the new ones and which others they replace.
 // - For highlights, which depend on the view, it remembers the lights that reach each splat instead of the result.
+//
+// Models get light from probes, in a grid around the splats. Rays in all directions look for the splats that each probe sees,
+// and add up their captured colors, and separately the light that they reflect.
 class GaussianSplatLightBaker {
 public:
 	// Returns whether to cancel.
@@ -129,7 +132,15 @@ private:
 	static constexpr int SURFACE_MARGIN = 3;
 	// Rays start this many cells away, so that they don't hit the surface that they come from.
 	static constexpr float RAY_OFFSET = 1.5f;
+	// A mesh that is this close to where splats stop a ray says which direction they are facing.
+	static constexpr float MAX_MESH_DISTANCE = 0.1f;
 	static constexpr int NORMAL_SMOOTH_PASSES = 3;
+
+	static constexpr uint32_t PROBE_DIRECTIONS = 2048;
+	static constexpr uint32_t MAX_PROBES = 1 << 16;
+	static constexpr int MAX_AXIS_PROBES = 128;
+	// Probes are inside of walls or objects if more than this much of what they see of meshes is the back of them.
+	static constexpr float MAX_PROBE_BACKS = 0.25f;
 	// If fewer splats have a surface, there is no mesh of the capture, or it's incomplete.
 	static constexpr float MIN_SURFACE_COVERAGE = 0.75f;
 
@@ -163,10 +174,27 @@ private:
 		float weight = 0.0f;
 	};
 
+	// What a ray sees.
+	struct RayHit {
+		Vector3 color; // Of the splats, without light.
+		Vector3 normal; // Towards the ray.
+		Vector3i front; // The cell in front of the surface.
+		// These are also set if there are no splats.
+		bool is_mesh = false;
+		bool is_mesh_back = false;
+	};
+
 	// What a cell sees in some direction.
 	struct Hit {
 		uint32_t albedo = 0; // As RGBE9995.
 		uint32_t cell = 0; // The one with the indirect light that gets reflected.
+	};
+
+	struct Probe {
+		Vector3 captured[RendererGaussianSplatStorage::PROBE_TERMS];
+		Vector3 reflected[RendererGaussianSplatStorage::PROBE_TERMS]; // Light of the static lights.
+		float coverage = 0.0f; // How much of the surroundings isn't empty.
+		bool is_valid = false;
 	};
 
 	struct LitSplat {
@@ -200,6 +228,9 @@ private:
 	Ref<GaussianSplatData> source;
 	GaussianSplatData::PackedData source_data;
 
+	AABB splat_bounds; // Without outliers.
+	AABB light_bounds; // The part of it that lights reach.
+	// Of the grid.
 	AABB bounds;
 	float cell_size = 0.0f;
 	Vector3i size;
@@ -234,6 +265,9 @@ private:
 	bool use_surfaces = false; // Only if most splats have one.
 	LocalVector<Color> reflected_light; // Per indirect cell, also where it isn't active.
 	LocalVector<Color> reflected_direction;
+	LocalVector<Probe> probes;
+	AABB probe_bounds; // From the first to the last one, in the space of the splats.
+	Vector3i probe_size;
 
 	LocalVector<Light> lights;
 	Ref<StaticRaycaster> raycaster;
@@ -267,16 +301,23 @@ private:
 	// Replaces cells without a weight, which is the alpha, by the average of the closest ones that have it.
 	static void _fill_empty_cells(LocalVector<Color> &r_cells, const Vector3i &p_size);
 
+	// Of the splats after transforming them. Captures usually have some splats that are very far away, so this ignores the
+	// outermost ones. Returns false if none are left.
+	bool _find_splat_bounds(const Transform3D &p_transform, AABB &r_bounds) const;
 	// Returns false if no light reaches the splats.
 	bool _find_bounds();
+	// Chooses the size of the grid.
+	void _set_bounds(const AABB &p_bounds);
 	void _create_grid();
 	void _find_active_cells();
 	void _find_empty_distances();
 	// Directions are evenly spread over a sphere, also if only the first ones are used. Each cell has other ones,
 	// because the same ones everywhere would result in visible patterns.
 	static Vector3 _get_direction(uint32_t p_cell, uint32_t p_index);
-	// Returns the light that comes straight from lights and is reflected there.
-	Vector3 _trace_hit(const Vector3 &p_from, const Vector3 &p_direction, Hit &r_hit) const;
+	// Returns false if there are no splats. Rays can start outside of the grid.
+	bool _trace_ray(const Vector3 &p_from, const Vector3 &p_direction, RayHit &r_hit) const;
+	// Returns the light that comes straight from lights and is reflected there. Without light in the cell, the hit doesn't change.
+	Vector3 _reflect_direct_light(const RayHit &p_ray_hit, Hit &r_hit) const;
 
 	void _bake_direct_block(uint32_t p_index, void *p_userdata);
 	void _find_hits_block(uint32_t p_index, void *p_userdata);
@@ -291,6 +332,14 @@ private:
 
 	bool _prepare(GaussianSplat3D *p_node, Node *p_root, StepFunction p_step, void *p_userdata, String &r_error);
 	bool _bake_grid(float p_from, float p_to, StepFunction p_step, void *p_userdata);
+
+	void _create_probes();
+	Vector3 _get_probe_position(uint32_t p_index) const; // In the scene.
+	void _bake_captured_probes_block(uint32_t p_index, void *p_userdata);
+	void _bake_reflected_probes_block(uint32_t p_index, void *p_userdata);
+	// Those inside of walls and objects get the light of the ones around them.
+	void _fill_invalid_probes();
+	void _pack_probes(bool p_has_lights, GaussianSplatBakedLight::PackedData &r_data) const;
 
 	// The columns are the axes of the splat, with the length of the standard deviation.
 	static Basis _get_deviation(const RendererGaussianSplatStorage::PackedSplat &p_splat);

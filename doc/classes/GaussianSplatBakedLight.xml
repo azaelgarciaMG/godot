@@ -7,6 +7,7 @@
 		Contains the light of static lights on the splats of a [GaussianSplatData], including their shadows and what the splats reflect on each other. It's created by baking light in the editor, see [member GaussianSplat3D.baked_light].
 		The splats themselves aren't part of it, so the same capture can be used with different lighting without storing it again. A file with light usually has about a tenth of the size of the splats. It only has to be baked again if the splats, the lights or static geometry change.
 		Large splats are split where the light changes, for example at the edge of a shadow. The new splats are part of this resource, and replace the original ones while it's in use.
+		It also contains the light that the splats shine on other objects, see [member GaussianSplat3D.bake_probe_spacing]. If there were no static lights, that is all it contains, and the splats look the same as without it.
 		[b]Note:[/b] All of the light is in video memory while the resource is loaded, with at least 8 bytes per splat and level of detail, or 12 with [member GaussianSplat3D.bake_highlights]. Unlike splats, it isn't streamed.
 	</description>
 	<tutorials>

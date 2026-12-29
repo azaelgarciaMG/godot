@@ -239,6 +239,14 @@ bool GaussianSplat3D::is_baking_highlights() const {
 	return bake_highlights;
 }
 
+void GaussianSplat3D::set_bake_probe_spacing(float p_spacing) {
+	bake_probe_spacing = MAX(p_spacing, 0.0f);
+}
+
+float GaussianSplat3D::get_bake_probe_spacing() const {
+	return bake_probe_spacing;
+}
+
 Dictionary GaussianSplat3D::get_light_settings() const {
 	Dictionary settings;
 	settings["captured_light"] = captured_light_color.srgb_to_linear() * captured_light_energy;
@@ -261,7 +269,8 @@ PackedStringArray GaussianSplat3D::get_configuration_warnings() const {
 		warnings.push_back(RTR("Nothing is visible because no splats have been assigned. Import a Gaussian splat PLY file and assign it to the \"splats\" property."));
 	} else if (baked_light.is_valid()) {
 		const Dictionary bake_settings = baked_light->get_bake_settings();
-		const Dictionary settings = get_light_settings();
+		// If there are none, only models get light from it, and everything can still be changed.
+		const Dictionary settings = bake_settings.is_empty() ? Dictionary() : get_light_settings();
 		for (const KeyValue<Variant, Variant> &kv : settings) {
 			if (bake_settings.get(kv.key, Variant()) != kv.value) {
 				warnings.push_back(RTR("The captured light, scene light energy or surface shading changed since the light was baked. Bake the lights again to update it."));
@@ -332,6 +341,9 @@ void GaussianSplat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bake_highlights", "enabled"), &GaussianSplat3D::set_bake_highlights);
 	ClassDB::bind_method(D_METHOD("is_baking_highlights"), &GaussianSplat3D::is_baking_highlights);
 
+	ClassDB::bind_method(D_METHOD("set_bake_probe_spacing", "spacing"), &GaussianSplat3D::set_bake_probe_spacing);
+	ClassDB::bind_method(D_METHOD("get_bake_probe_spacing"), &GaussianSplat3D::get_bake_probe_spacing);
+
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "splats", PROPERTY_HINT_RESOURCE_TYPE, GaussianSplatData::get_class_static()), "set_splats", "get_splats");
 
 	ADD_GROUP("Lighting", "");
@@ -356,4 +368,5 @@ void GaussianSplat3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_splat_shadows"), "set_bake_splat_shadows", "is_baking_splat_shadows");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bake_bounces", PROPERTY_HINT_RANGE, "0,16,1"), "set_bake_bounces", "get_bake_bounces");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_highlights"), "set_bake_highlights", "is_baking_highlights");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bake_probe_spacing", PROPERTY_HINT_RANGE, "0,2,0.05,or_greater,suffix:m"), "set_bake_probe_spacing", "get_bake_probe_spacing");
 }

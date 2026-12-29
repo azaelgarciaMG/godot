@@ -275,6 +275,7 @@ private:
 
 	// When changing any of these enums, remember to change the corresponding enums in the shader files as well.
 	enum {
+		INSTANCE_DATA_FLAG_USE_SPLAT_PROBES = 1 << 0,
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -306,6 +307,14 @@ private:
 
 	struct SceneState {
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
+		static constexpr uint32_t MAX_SPLAT_PROBE_VOLUMES = 8;
+		struct SplatProbeVolume {
+			float xform[12]; // From the view to the grid, where probes are at integers.
+			float normal_xform_and_size[12]; // The last column is how many probes there are along each axis.
+			float light[3];
+			float weight;
+		};
+
 		struct UBO {
 			uint32_t cluster_shift;
 			uint32_t cluster_width;
@@ -315,7 +324,7 @@ private:
 			uint32_t ss_effects_flags;
 			float ssao_light_affect;
 			float ssao_ao_affect;
-			uint32_t pad1;
+			uint32_t splat_probe_volume_count;
 
 			float sdf_to_bounds[16];
 
@@ -329,6 +338,8 @@ private:
 			float volumetric_fog_inv_length;
 			float volumetric_fog_detail_spread;
 			uint32_t volumetric_fog_pad;
+
+			SplatProbeVolume splat_probe_volumes[MAX_SPLAT_PROBE_VOLUMES];
 		};
 
 		struct PushConstantUbershader {
@@ -413,6 +424,10 @@ private:
 		LocalVector<RID> implementation_uniform_buffers;
 		uint32_t used_uniform_buffer_count = 0;
 
+		// Only valid while rendering the scene.
+		RID splat_probe_textures[MAX_SPLAT_PROBE_VOLUMES];
+		AABB splat_probe_aabbs[MAX_SPLAT_PROBE_VOLUMES];
+
 		LightmapData lightmaps[MAX_LIGHTMAPS];
 		RID lightmap_ids[MAX_LIGHTMAPS];
 		bool lightmap_has_sh[MAX_LIGHTMAPS];
@@ -463,6 +478,7 @@ private:
 	static RenderForwardClustered *singleton;
 
 	uint32_t _setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers = false, bool p_apply_alpha_multiplier = false, bool p_pancake_shadows = false);
+	void _setup_splat_probes(const RenderDataRD *p_render_data);
 	void _setup_voxelgis(const PagedArray<RID> &p_voxelgis);
 	void _setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform);
 

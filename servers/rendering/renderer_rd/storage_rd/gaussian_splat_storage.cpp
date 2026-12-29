@@ -163,6 +163,7 @@ void GaussianSplatStorage::gaussian_splat_baked_light_free(RID p_rid) {
 	BakedLight *baked_light = baked_light_owner.get_or_null(p_rid);
 	ERR_FAIL_NULL(baked_light);
 	_clear_baked_light(baked_light);
+	_clear_probes(baked_light->probes);
 	baked_light_owner.free(p_rid);
 }
 
@@ -172,7 +173,9 @@ void GaussianSplatStorage::_clear_baked_light(BakedLight *p_baked_light) {
 			RD::get_singleton()->free_rid(buffer);
 		}
 	}
+	const BakedProbes probes = p_baked_light->probes;
 	*p_baked_light = BakedLight();
+	p_baked_light->probes = probes;
 }
 
 void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_highlights) {
@@ -236,6 +239,71 @@ void GaussianSplatStorage::gaussian_splat_baked_light_set_data(RID p_baked_light
 	}
 }
 
+void GaussianSplatStorage::gaussian_splat_baked_light_set_probes(RID p_baked_light, const AABB &p_bounds, const Vector3i &p_size, const Vector<uint8_t> &p_captured, const Vector<uint8_t> &p_lit) {
+	BakedLight *baked_light = baked_light_owner.get_or_null(p_baked_light);
+	ERR_FAIL_NULL(baked_light);
+	if (p_size == Vector3i()) {
+		_clear_probes(baked_light->probes);
+		return;
+	}
+
+	uint64_t probe_count = 1;
+	for (int i = 0; i < 3; i++) {
+		ERR_FAIL_COND_MSG(p_size[i] < 2 || p_size[i] > MAX_AXIS_PROBES, vformat("There have to be between 2 and %d probes along each axis.", MAX_AXIS_PROBES));
+		probe_count *= p_size[i];
+	}
+	ERR_FAIL_COND(!p_bounds.has_volume() || !p_bounds.is_finite());
+	ERR_FAIL_COND_MSG(uint64_t(p_captured.size()) != probe_count * sizeof(LightProbe), vformat("Expected %d bytes of probes for baked light, got %d.", probe_count * sizeof(LightProbe), p_captured.size()));
+	ERR_FAIL_COND(!p_lit.is_empty() && p_lit.size() != p_captured.size());
+
+	BakedProbes &probes = baked_light->probes;
+	_clear_probes(probes);
+	probes.bounds = p_bounds;
+	probes.size = p_size;
+	probes.captured_texture = _create_probe_texture(p_captured, p_size);
+	if (!p_lit.is_empty()) {
+		probes.lit_texture = _create_probe_texture(p_lit, p_size);
+	}
+	if (probes.captured_texture.is_null() || (!p_lit.is_empty() && probes.lit_texture.is_null())) {
+		_clear_probes(probes);
+		ERR_FAIL_MSG("Unable to allocate video memory for the light that Gaussian splats shine on models.");
+	}
+}
+
+void GaussianSplatStorage::_clear_probes(BakedProbes &p_probes) {
+	for (const RID &texture : { p_probes.captured_texture, p_probes.lit_texture }) {
+		if (texture.is_valid()) {
+			RD::get_singleton()->free_rid(texture);
+		}
+	}
+	p_probes = BakedProbes();
+}
+
+RID GaussianSplatStorage::_create_probe_texture(const Vector<uint8_t> &p_probes, const Vector3i &p_size) {
+	struct Texel {
+		uint16_t values[4];
+	};
+	const uint32_t probe_count = p_size.x * p_size.y * p_size.z;
+	const Texel *probes = reinterpret_cast<const Texel *>(p_probes.ptr());
+	Vector<uint8_t> data;
+	data.resize(p_probes.size());
+	Texel *write = reinterpret_cast<Texel *>(data.ptrw());
+	for (int i = 0; i < PROBE_TEXELS; i++) {
+		for (uint32_t j = 0; j < probe_count; j++) {
+			*write++ = probes[uint64_t(j) * PROBE_TEXELS + i];
+		}
+	}
+
+	RD::TextureFormat format;
+	format.texture_type = RD::TEXTURE_TYPE_3D;
+	format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	format.width = p_size.x;
+	format.height = p_size.y;
+	format.depth = p_size.z * PROBE_TEXELS;
+	format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+	return RD::get_singleton()->texture_create(format, RD::TextureView(), { data });
+}
+
 const GaussianSplatStorage::BakedLight *GaussianSplatStorage::get_baked_light(RID p_rid, const GaussianSplat *p_gaussian_splat) {
 	BakedLight *baked_light = baked_light_owner.get_or_null(p_rid);
 	if (!baked_light || baked_light->splat_count != p_gaussian_splat->count || baked_light->sh_degree != p_gaussian_splat->sh_degree) {
@@ -275,6 +343,47 @@ void GaussianSplatStorage::gaussian_splat_instance_set_transform(RID p_instance,
 
 const Transform3D &GaussianSplatStorage::gaussian_splat_instance_get_previous_transform(const Instance *p_instance) const {
 	return p_instance->transform_frame == RSG::rasterizer->get_frame_number() ? p_instance->previous_transform : p_instance->transform;
+}
+
+int GaussianSplatStorage::gaussian_splat_instance_get_probe_volumes(const Instance *p_instance, ProbeVolume (&r_volumes)[2]) {
+	const GaussianSplat *gaussian_splat = gaussian_splat_owner.get_or_null(p_instance->gaussian_splat);
+	if (!gaussian_splat) {
+		return 0;
+	}
+
+	const BakedProbes *probes[2] = {};
+	for (int i = 0; i < 2; i++) {
+		const BakedLight *baked_light = baked_light_owner.get_or_null(p_instance->baked_lights[i]);
+		if (baked_light && baked_light->probes.captured_texture.is_valid()) {
+			probes[i] = &baked_light->probes;
+		}
+	}
+
+	int count = 0;
+	const float weights[2] = { 1.0f - p_instance->baked_light_blend, p_instance->baked_light_blend };
+	for (int i = 0; i < 2; i++) {
+		ProbeVolume volume;
+		volume.weight = weights[i];
+		if (get_baked_light(p_instance->baked_lights[i], gaussian_splat)) {
+			volume.probes = probes[i];
+			volume.texture = probes[i] ? probes[i]->lit_texture : RID(); // Older light doesn't have it.
+			volume.light = Color(1, 1, 1);
+		} else {
+			// Splats without baked light have their captured light, which is the same in the other one.
+			volume.probes = probes[i] ? probes[i] : probes[1 - i];
+			volume.texture = volume.probes ? volume.probes->captured_texture : RID();
+			volume.light = p_instance->captured_light;
+		}
+		if (volume.weight <= 0.0f || volume.texture.is_null()) {
+			continue;
+		}
+		if (count > 0 && r_volumes[0].texture == volume.texture) {
+			r_volumes[0].weight += volume.weight;
+			continue;
+		}
+		r_volumes[count++] = volume;
+	}
+	return count;
 }
 
 void GaussianSplatStorage::gaussian_splat_instance_set_layer_mask(RID p_instance, uint32_t p_mask) {

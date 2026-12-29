@@ -116,6 +116,11 @@ void GaussianSplat3DEditorPlugin::_bake_to_file(const String &p_path) {
 		undo_redo->commit_action();
 	}
 
+	if (baker.get_light_count() == 0) {
+		EditorToaster::get_singleton()->popup_str(TTR("There are no static lights, so only the light that the splats shine on models was baked.") + " " + vformat(TTR("The light uses %s of video memory."), String::humanize_size(size)), EditorToaster::SEVERITY_WARNING);
+		return;
+	}
+
 	const String message = vformat(TTRN("Baked %d light.", "Baked %d lights.", baker.get_light_count()), baker.get_light_count()) + " " + vformat(TTR("The light uses %s of video memory."), String::humanize_size(size));
 	if (baker.get_cell_size() > node->get_bake_cell_size()) {
 		EditorToaster::get_singleton()->popup_str(message + " " + vformat(TTR("The cell size was increased to %s m, as the scene is too large for smaller cells."), String::num(baker.get_cell_size(), 3)), EditorToaster::SEVERITY_WARNING);

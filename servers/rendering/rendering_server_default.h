@@ -715,6 +715,7 @@ public:
 	FUNCRIDSPLIT(gaussian_splat_baked_light)
 
 	FUNC8(gaussian_splat_baked_light_set_data, RID, int, int, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &, const Vector<uint8_t> &)
+	FUNC5(gaussian_splat_baked_light_set_probes, RID, const AABB &, const Vector3i &, const Vector<uint8_t> &, const Vector<uint8_t> &)
 
 	/* VISIBILITY_NOTIFIER */
 

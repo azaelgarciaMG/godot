@@ -237,6 +237,18 @@ static Vector3 get_light(const Ref<GaussianSplatBakedLight> &p_light, const Ref<
 	return Vector3(Math::pow(tint.x, real_t(2.4)), Math::pow(tint.y, real_t(2.4)), Math::pow(tint.z, real_t(2.4)));
 }
 
+// The light of a probe on white paint that faces a direction, in the space of the splats.
+static Vector3 get_probe_light(const Vector<uint8_t> &p_probes, const Vector3i &p_size, const Vector3i &p_probe, const Vector3 &p_normal) {
+	const RendererGaussianSplatStorage::LightProbe &probe = reinterpret_cast<const RendererGaussianSplatStorage::LightProbe *>(p_probes.ptr())[(p_probe.z * p_size.y + p_probe.y) * p_size.x + p_probe.x];
+	const Vector3 &n = p_normal;
+	const real_t factors[RendererGaussianSplatStorage::PROBE_TERMS] = { 1, n.y, n.z, n.x, n.x * n.y, n.y * n.z, 3 * n.z * n.z - 1, n.x * n.z, n.x * n.x - n.y * n.y };
+	Vector3 light;
+	for (int i = 0; i < RendererGaussianSplatStorage::PROBE_TERMS; i++) {
+		light += Vector3(Math::half_to_float(probe.light[i][0]), Math::half_to_float(probe.light[i][1]), Math::half_to_float(probe.light[i][2])) * factors[i];
+	}
+	return light;
+}
+
 TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 	Node3D *root = memnew(Node3D);
 	SceneTree::get_singleton()->get_root()->add_child(root);
@@ -264,12 +276,14 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 
 	SUBCASE("Without static lights") {
 		light->set_bake_mode(Light3D::BAKE_DYNAMIC);
+		splats->set_bake_probe_spacing(0.0);
 		CHECK(baker.bake(splats, root, nullptr, nullptr, error).is_null());
 		CHECK_FALSE(error.is_empty());
 	}
 
 	SUBCASE("With lights on other layers") {
 		light->set_cull_mask(2);
+		splats->set_captured_light_energy(0.0); // There is no light at all then, also not for models.
 		CHECK(baker.bake(splats, root, nullptr, nullptr, error).is_null());
 		CHECK_FALSE(error.is_empty());
 	}
@@ -465,6 +479,162 @@ TEST_CASE("[SceneTree][GaussianSplatting] Bake light") {
 		const Ref<GaussianSplatBakedLight> direct = direct_baker.bake(splats, root, nullptr, nullptr, error);
 		REQUIRE(direct.is_valid());
 		CHECK(baked->get_packed_data().paint == direct->get_packed_data().paint);
+	}
+
+	SUBCASE("The mesh says where light is reflected to") {
+		splats->set_captured_light_energy(0.0);
+		splats->set_bake_bounces(1);
+		Ref<ArrayMesh> mesh;
+		mesh.instantiate();
+		MeshInstance3D *mesh_instance = memnew(MeshInstance3D);
+		mesh_instance->set_mesh(mesh);
+		add_child(mesh_instance, Vector3(5, 0, 0));
+
+		// The second mesh has steep slopes that are too small for the grid. They get half of the light from above.
+		float results[2] = {};
+		for (int i = 0; i < 2; i++) {
+			Vector<Vector3> vertices;
+			if (i == 0) {
+				vertices = create_quad(Vector3(), Vector3(0, 1, 0), Vector3(1.6, 0, 0));
+			} else {
+				for (int j = -80; j < 80; j++) {
+					const float side = j % 2 == 0 ? 1.0f : -1.0f;
+					const Vector3 normal(side * Math::sqrt(0.75f), 0.5f, 0.0f);
+					for (int k = -40; k < 40; k++) {
+						const Vector3 half_width = Vector3(0.5f, -side * Math::sqrt(0.75f), 0.0f) * 0.02f;
+						vertices.append_array(create_quad(Vector3(j * 0.02f, 0.0f, k * 0.04f), normal, half_width));
+					}
+				}
+			}
+			Array arrays;
+			arrays.resize(Mesh::ARRAY_MAX);
+			arrays[Mesh::ARRAY_VERTEX] = vertices;
+			mesh->clear_surfaces();
+			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+
+			GaussianSplatLightBaker mesh_baker;
+			const Ref<GaussianSplatBakedLight> baked = mesh_baker.bake(splats, root, nullptr, nullptr, error);
+			REQUIRE(baked.is_valid());
+			const GaussianSplatBakedLight::PackedData data = baked->get_packed_data();
+			REQUIRE(data.probe_size == Vector3i(7, 2, 7));
+			results[i] = get_probe_light(data.lit_probes, data.probe_size, Vector3i(3, 1, 3), Vector3(0, -1, 0)).x;
+			CHECK(results[i] > 0.0f);
+		}
+		CHECK(results[1] / results[0] > 0.4f);
+		CHECK(results[1] / results[0] < 0.7f);
+	}
+
+	SUBCASE("Probes") {
+		using LightProbe = RendererGaussianSplatStorage::LightProbe;
+		const Vector3 up(0, 1, 0);
+		const Vector3 right(1, 0, 0);
+		const Vector3i center(2, 1, 2);
+		const Ref<GaussianSplatData> room = create_squares({ Plane(0, 0, 0, 1.5), Plane(0, 1.8, 0, 1.5) });
+		splats->set_splats(room);
+		splats->set_bake_probe_spacing(0.45);
+		splats->set_scale(Vector3(0.5, 0.5, 0.5));
+		splats->set_rotation(Vector3(0, 0, 1.0)); // The light turns together with the splats.
+		light->set_bake_mode(Light3D::BAKE_DYNAMIC);
+		Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(baker.get_light_count() == 0);
+		const GaussianSplatBakedLight::PackedData captured = baked->get_packed_data();
+		REQUIRE(captured.probe_size == Vector3i(5, 3, 5));
+		CHECK(captured.probe_bounds.is_equal_approx(AABB(Vector3(-1.5, 0, -1.5), Vector3(3, 1.8, 3))));
+		REQUIRE(captured.captured_probes.size() == int64_t(5 * 3 * 5 * sizeof(LightProbe)));
+
+		// How much of the light comes from a square at that distance, and the captured color.
+		const float form_factor = 0.774f;
+		const Color color = Color(0.5f + 0.28209479f, 0.5f, 0.5f).srgb_to_linear();
+		for (const Vector3 &normal : { up, -up }) {
+			const Vector3 probe_light = get_probe_light(captured.captured_probes, captured.probe_size, center, normal);
+			CHECK(probe_light.x == doctest::Approx(color.r * form_factor).epsilon(0.06));
+			CHECK(probe_light.y == doctest::Approx(color.g * form_factor).epsilon(0.06));
+		}
+		CHECK(get_probe_light(captured.captured_probes, captured.probe_size, center, right).x < color.r * 0.5f);
+		const LightProbe *probes = reinterpret_cast<const LightProbe *>(captured.captured_probes.ptr());
+		CHECK(Math::half_to_float(probes[2 * 15 + 5 + 2].coverage) == doctest::Approx(0.526).epsilon(0.03));
+		// Those in the floor and in the ceiling take the light from the others.
+		CHECK(get_probe_light(captured.captured_probes, captured.probe_size, Vector3i(2, 0, 2), up).x > color.r * 0.4f);
+
+		// Without static lights, there is nothing else.
+		CHECK(captured.paint.is_empty());
+		CHECK(captured.lit_probes.is_empty());
+		CHECK(baked->is_made_for(room));
+		CHECK(baked->get_video_memory_size() == uint64_t(captured.captured_probes.size()));
+		const int warning_count = splats->get_configuration_warnings().size();
+		splats->set_baked_light(baked);
+		splats->set_captured_light_energy(0.25); // Still possible to change.
+		CHECK(splats->get_configuration_warnings().size() == warning_count);
+		const Ref<GaussianSplatBakedLight> copy = baked->duplicate();
+		CHECK(copy->is_made_for(room));
+		CHECK(copy->get_packed_data().paint.is_empty());
+		CHECK(copy->get_packed_data().captured_probes == captured.captured_probes);
+		CHECK(copy->get_packed_data().probe_bounds == captured.probe_bounds);
+
+		// With them, there is also the light of the splats as they look after baking.
+		light->set_bake_mode(Light3D::BAKE_STATIC);
+		splats->set_scene_light_energy(0.5);
+		splats->set_bake_bounces(3);
+		GaussianSplatLightBaker lit_baker;
+		baked = lit_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		const GaussianSplatBakedLight::PackedData lit = baked->get_packed_data();
+		CHECK(lit.captured_probes == captured.captured_probes);
+		const Vector3 captured_light = get_probe_light(captured.captured_probes, captured.probe_size, center, up);
+		const Vector3 lit_light = get_probe_light(lit.lit_probes, lit.probe_size, center, up);
+		CHECK(lit_light.y == doctest::Approx(captured_light.y * 0.25).epsilon(0.01));
+		CHECK(lit_light.x > captured_light.x * 0.3);
+		CHECK(baked->duplicate()->call("is_made_for", room));
+
+		// Files from before there were probes don't have them.
+		Dictionary old_data = baked->get("_data");
+		for (const char *key : { "probe_size", "probe_bounds", "captured_probes", "lit_probes" }) {
+			CHECK(old_data.erase(key));
+		}
+		Ref<GaussianSplatBakedLight> old;
+		old.instantiate();
+		old->set("_data", old_data);
+		CHECK(old->is_made_for(room));
+		CHECK(old->get_packed_data().paint == lit.paint);
+		CHECK(old->get_packed_data().captured_probes.is_empty());
+
+		// They are optional.
+		splats->set_bake_probe_spacing(0.0);
+		GaussianSplatLightBaker paint_baker;
+		baked = paint_baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+		CHECK(baked->get_packed_data().paint == lit.paint);
+		CHECK(baked->get_packed_data().captured_probes.is_empty());
+	}
+
+	SUBCASE("Probes behind a mesh") {
+		const Ref<GaussianSplatData> room = create_squares({ Plane(0, 0, 0, 1.5), Plane(0, 1.8, 0, 1.5) });
+		splats->set_splats(room);
+		splats->set_bake_probe_spacing(0.45);
+		light->set_bake_mode(Light3D::BAKE_DYNAMIC);
+		Ref<ArrayMesh> mesh;
+		mesh.instantiate();
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		arrays[Mesh::ARRAY_VERTEX] = create_quad(Vector3(), Vector3(0, -1, 0), Vector3(3, 0, 0));
+		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+		MeshInstance3D *mesh_instance = memnew(MeshInstance3D);
+		mesh_instance->set_mesh(mesh);
+		add_child(mesh_instance, Vector3(5, 1.1, 0));
+		const Ref<GaussianSplatBakedLight> baked = baker.bake(splats, root, nullptr, nullptr, error);
+		REQUIRE(baked.is_valid());
+
+		// Those above it only see its back, so they get their light from below it.
+		const GaussianSplatBakedLight::PackedData data = baked->get_packed_data();
+		REQUIRE(data.probe_size == Vector3i(8, 5, 8));
+		const Vector3 up(0, 1, 0);
+		Vector3 average;
+		for (int i = 0; i < 9; i++) {
+			average += get_probe_light(data.captured_probes, data.probe_size, Vector3i(2 + i % 3, 2, 2 + i / 3), up) / 9.0;
+		}
+		CHECK(get_probe_light(data.captured_probes, data.probe_size, Vector3i(3, 3, 3), up).x == doctest::Approx(average.x).epsilon(0.01));
+		CHECK(get_probe_light(data.captured_probes, data.probe_size, Vector3i(3, 3, 3), -up).x > 0.3);
 	}
 
 	SUBCASE("With a mesh") {

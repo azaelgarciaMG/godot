@@ -56,6 +56,7 @@ class GaussianSplat3D : public VisualInstance3D {
 	bool bake_splat_shadows = false;
 	int bake_bounces = 3;
 	bool bake_highlights = false;
+	float bake_probe_spacing = 0.5;
 
 	void _splats_changed();
 	void _update_lighting();
@@ -117,6 +118,9 @@ public:
 
 	void set_bake_highlights(bool p_enabled);
 	bool is_baking_highlights() const;
+
+	void set_bake_probe_spacing(float p_spacing);
+	float get_bake_probe_spacing() const;
 
 	// What can't be changed after baking light.
 	Dictionary get_light_settings() const;

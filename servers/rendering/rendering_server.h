@@ -528,6 +528,7 @@ public:
 
 	virtual RID gaussian_splat_baked_light_create() = 0;
 	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats = Vector<uint8_t>(), const Vector<uint8_t> &p_sh = Vector<uint8_t>(), const Vector<uint8_t> &p_chunks = Vector<uint8_t>(), const Vector<uint8_t> &p_highlights = Vector<uint8_t>()) = 0;
+	virtual void gaussian_splat_baked_light_set_probes(RID p_baked_light, const AABB &p_bounds, const Vector3i &p_size, const Vector<uint8_t> &p_captured, const Vector<uint8_t> &p_lit = Vector<uint8_t>()) = 0;
 
 	/* VISIBILITY NOTIFIER API */
 

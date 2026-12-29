@@ -135,11 +135,28 @@ static bool _decompress_paint(const Vector<uint8_t> &p_compressed, uint32_t p_co
 	return true;
 }
 
+bool GaussianSplatBakedLight::_is_valid_probe_size(const Vector3i &p_size) {
+	if (p_size == Vector3i()) {
+		return true; // There are none.
+	}
+	for (int i = 0; i < 3; i++) {
+		if (p_size[i] < 2 || p_size[i] > Storage::MAX_AXIS_PROBES) {
+			return false;
+		}
+	}
+	return true;
+}
+
 Error GaussianSplatBakedLight::set_packed_data(const Ref<GaussianSplatData> &p_source, const PackedData &p_data) {
 	ERR_FAIL_COND_V(p_source.is_null(), ERR_INVALID_PARAMETER);
 	const uint32_t paint_count = p_data.paint.size() / sizeof(Storage::PackedPaint);
 	const uint32_t new_piece_count = p_data.splats.size() / sizeof(Storage::PackedSplat);
-	ERR_FAIL_COND_V(paint_count != p_source->get_packed_splat_count() + new_piece_count, ERR_INVALID_DATA);
+	ERR_FAIL_COND_V(!_is_valid_probe_size(p_data.probe_size), ERR_INVALID_DATA);
+	const uint64_t probes_size = uint64_t(p_data.probe_size.x) * p_data.probe_size.y * p_data.probe_size.z * sizeof(Storage::LightProbe);
+	const bool has_paint = probes_size == 0 || paint_count > 0;
+	ERR_FAIL_COND_V(has_paint && paint_count != p_source->get_packed_splat_count() + new_piece_count, ERR_INVALID_DATA);
+	ERR_FAIL_COND_V(!has_paint && (new_piece_count > 0 || !p_data.chunks.is_empty() || !p_data.highlights.is_empty()), ERR_INVALID_DATA);
+	ERR_FAIL_COND_V(uint64_t(p_data.captured_probes.size()) != probes_size || uint64_t(p_data.lit_probes.size()) != (has_paint ? probes_size : 0), ERR_INVALID_DATA);
 	ERR_FAIL_COND_V(uint64_t(p_data.sh.size()) != uint64_t(new_piece_count) * Storage::get_sh_stride(p_source->get_sh_degree()), ERR_INVALID_DATA);
 
 	const int64_t highlights_size = int64_t(paint_count) * sizeof(uint32_t);
@@ -161,8 +178,12 @@ Error GaussianSplatBakedLight::set_packed_data(const Ref<GaussianSplatData> &p_s
 	chunks = compress(p_data.chunks, sizeof(Storage::BakedLightChunk));
 	highlight_lights = p_data.highlights.slice(0, highlight_lights_size);
 	highlights = highlight_lights_size > 0 ? compress(p_data.highlights.slice(highlight_lights_size), sizeof(uint32_t)) : Vector<uint8_t>();
+	probe_bounds = p_data.probe_bounds;
+	probe_size = p_data.probe_size;
+	captured_probes = compress(p_data.captured_probes, sizeof(Storage::LightProbe));
+	lit_probes = compress(p_data.lit_probes, sizeof(Storage::LightProbe));
 
-	RS::get_singleton()->gaussian_splat_baked_light_set_data(baked_light, packed_splat_count, sh_degree, p_data.paint, p_data.splats, p_data.sh, p_data.chunks, p_data.highlights);
+	_update_renderer(p_data);
 	emit_changed();
 	return OK;
 }
@@ -173,17 +194,28 @@ GaussianSplatBakedLight::PackedData GaussianSplatBakedLight::get_packed_data() c
 		return r_values.resize(uint64_t(p_stride) * p_count) == OK && _decompress(p_compressed, p_stride / 2, p_count, reinterpret_cast<uint16_t *>(r_values.ptrw()));
 	};
 	Vector<uint8_t> highlight_values;
-	const bool valid = _decompress_paint(paint, packed_splat_count + piece_count, data.paint) &&
+	const uint32_t probe_count = _get_probe_count();
+	const bool has_paint = probe_count == 0 || !paint.is_empty();
+	const bool valid = (!has_paint || _decompress_paint(paint, packed_splat_count + piece_count, data.paint)) &&
 			decompress(splats, sizeof(Storage::PackedSplat), piece_count, data.splats) &&
 			decompress(sh, Storage::get_sh_stride(sh_degree), piece_count, data.sh) &&
 			decompress(chunks, sizeof(Storage::BakedLightChunk), chunk_count, data.chunks) &&
-			(highlight_lights.is_empty() || decompress(highlights, sizeof(uint32_t), packed_splat_count + piece_count, highlight_values));
+			(highlight_lights.is_empty() || decompress(highlights, sizeof(uint32_t), packed_splat_count + piece_count, highlight_values)) &&
+			decompress(captured_probes, sizeof(Storage::LightProbe), probe_count, data.captured_probes) &&
+			decompress(lit_probes, sizeof(Storage::LightProbe), has_paint ? probe_count : 0, data.lit_probes);
 	ERR_FAIL_COND_V_MSG(!valid, PackedData(), vformat("The baked light of Gaussian splats is corrupt: \"%s\".", get_path()));
 	if (!highlight_lights.is_empty()) {
 		data.highlights = highlight_lights;
 		data.highlights.append_array(highlight_values);
 	}
+	data.probe_bounds = probe_bounds;
+	data.probe_size = probe_size;
 	return data;
+}
+
+void GaussianSplatBakedLight::_update_renderer(const PackedData &p_data) {
+	RS::get_singleton()->gaussian_splat_baked_light_set_data(baked_light, p_data.paint.is_empty() ? 0 : packed_splat_count, sh_degree, p_data.paint, p_data.splats, p_data.sh, p_data.chunks, p_data.highlights);
+	RS::get_singleton()->gaussian_splat_baked_light_set_probes(baked_light, p_data.probe_bounds, p_data.probe_size, p_data.captured_probes, p_data.lit_probes);
 }
 
 bool GaussianSplatBakedLight::is_made_for(const Ref<GaussianSplatData> &p_splats) const {
@@ -196,7 +228,11 @@ void GaussianSplatBakedLight::set_bake_settings(const Dictionary &p_settings) {
 }
 
 uint64_t GaussianSplatBakedLight::get_video_memory_size() const {
-	return uint64_t(packed_splat_count) * sizeof(Storage::PackedPaint) + uint64_t(piece_count) * (sizeof(Storage::PackedPaint) + sizeof(Storage::PackedSplat) + Storage::get_sh_stride(sh_degree)) +
+	const uint64_t probes_size = uint64_t(_get_probe_count()) * sizeof(Storage::LightProbe);
+	if (paint.is_empty()) {
+		return probes_size;
+	}
+	return probes_size * 2 + uint64_t(packed_splat_count) * sizeof(Storage::PackedPaint) + uint64_t(piece_count) * (sizeof(Storage::PackedPaint) + sizeof(Storage::PackedSplat) + Storage::get_sh_stride(sh_degree)) +
 			(highlight_lights.is_empty() ? 0 : highlight_lights.size() + (uint64_t(packed_splat_count) + piece_count) * sizeof(uint32_t));
 }
 
@@ -227,10 +263,20 @@ void GaussianSplatBakedLight::_set_data(const Dictionary &p_data) {
 	highlight_lights = p_data.get("highlight_lights", Vector<uint8_t>());
 	highlights = p_data.get("highlights", Vector<uint8_t>());
 	bake_settings = p_data.get("bake_settings", Dictionary());
+	probe_bounds = p_data.get("probe_bounds", AABB());
+	probe_size = p_data.get("probe_size", Vector3i());
+	captured_probes = p_data.get("captured_probes", Vector<uint8_t>());
+	lit_probes = p_data.get("lit_probes", Vector<uint8_t>());
+	if (!_is_valid_probe_size(probe_size)) {
+		ERR_PRINT("The probes in the baked light of Gaussian splats are invalid.");
+		probe_size = Vector3i();
+		captured_probes.clear();
+		lit_probes.clear();
+	}
 	if (packed_splat_count > 0) {
 		data = get_packed_data();
 	}
-	RS::get_singleton()->gaussian_splat_baked_light_set_data(baked_light, data.paint.is_empty() ? 0 : packed_splat_count, sh_degree, data.paint, data.splats, data.sh, data.chunks, data.highlights);
+	_update_renderer(data);
 	emit_changed();
 }
 
@@ -251,6 +297,12 @@ Dictionary GaussianSplatBakedLight::_get_data() const {
 			data["highlights"] = highlights;
 		}
 		data["bake_settings"] = bake_settings;
+		if (probe_size != Vector3i()) {
+			data["probe_bounds"] = probe_bounds;
+			data["probe_size"] = probe_size;
+			data["captured_probes"] = captured_probes;
+			data["lit_probes"] = lit_probes;
+		}
 	}
 	return data;
 }

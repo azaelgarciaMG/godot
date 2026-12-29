@@ -29,19 +29,25 @@
 		[b]Note:[/b] Gaussian splats have no surface normals, so they are lit as if they were always facing the light, unless [member surface_shading] is used. They only have specular reflections of baked lights, if [member bake_highlights] is used. Light projectors, ambient light and global illumination don't affect them, and shadows on them only get softer with [member Light3D.light_size] or [member Light3D.light_angular_distance] if the light is baked.
 		[b]Note:[/b] Gaussian splats only cast shadows on each other when baking light with [member bake_splat_shadows]. They also don't appear in viewports with multiple views, such as when using XR.
 		[b]Note:[/b] Transparent materials, fog, depth of field and temporal antialiasing use the average distance of the splats at each pixel. Except for fog, this is only done where the splats are mostly opaque. Surfaces of splats aren't perfectly flat, so transparent materials that are too close to them can be partially hidden. Calculating the distance makes the splats a bit slower to render, but only while something needs it.
-		[b]Note:[/b] To light other objects with the colors of the capture, place a [ReflectionProbe] around them. It captures the splats together with the lights that affect them. As this is expensive, use [constant ReflectionProbe.UPDATE_ONCE]. Such a probe doesn't notice when the splats or their lighting change.
+		[b]Bake Light[/b] also stores the light that the splats shine on other objects, so that models match the scene around them. This works for models that move too, and replaces the ambient light of the [Environment] inside of the capture. The light includes the original colors of the splats and what they reflect of static lights, and follows [member baked_light_blend]. Without static lights, only the original colors are used, which [member captured_light_color] and [member captured_light_energy] can still change afterwards. See [member bake_probe_spacing]. To exclude a model, set its [member GeometryInstance3D.gi_mode] to [constant GeometryInstance3D.GI_MODE_DISABLED]. Models with a lightmap keep using it, and SDFGI and [VoxelGI] replace this light where they are active.
+		[b]Note:[/b] The light on other objects doesn't include real-time lights that are reflected by the splats, and other objects don't reflect light onto the splats. Only the closest 8 baked lights affect them at the same time.
+		[b]Note:[/b] To show reflections of the capture on other objects, place a [ReflectionProbe] around them. It captures the splats together with the lights that affect them. As this is expensive, use [constant ReflectionProbe.UPDATE_ONCE]. Such a probe doesn't notice when the splats or their lighting change. Set [member ReflectionProbe.ambient_mode] to [constant ReflectionProbe.AMBIENT_DISABLED] to keep the baked light on the objects, which is more accurate.
 	</description>
 	<tutorials>
 	</tutorials>
 	<members>
 		<member name="bake_bounces" type="int" setter="set_bake_bounces" getter="get_bake_bounces" default="3">
-			How many times light is reflected by the splats when baking. This brightens areas that no light reaches directly, using the original colors of the splats. If set to [code]0[/code], only direct light is baked. Meshes block reflected light, but don't reflect it themselves. Use [member Light3D.light_indirect_energy] to change how much of the light of each light is reflected.
+			How many times light is reflected by the splats when baking. This brightens areas that no light reaches directly, using the original colors of the splats. If set to [code]0[/code], only direct light is baked. This is also the light that other objects receive, see [member bake_probe_spacing]. Meshes block reflected light, but don't reflect it themselves. If there is a mesh with the shape of the capture, it's used to find out where surfaces reflect light to, which is more accurate. Use [member Light3D.light_indirect_energy] to change how much of the light of each light is reflected.
 		</member>
 		<member name="bake_cell_size" type="float" setter="set_bake_cell_size" getter="get_bake_cell_size" default="0.04">
 			The size of the cells that are used to calculate reflected light, in meters. Lower values are more accurate around small objects, but take longer to bake and use more memory while baking: 8 times as much for half the size. This doesn't affect the detail of direct light and its shadows. The size is increased automatically if the scene is too large for it.
 		</member>
 		<member name="bake_highlights" type="bool" setter="set_bake_highlights" getter="is_baking_highlights" default="false">
 			If [code]true[/code], baking light also stores what is needed to show the reflections of the lights on glossy surfaces. They move with the camera, and are blocked by the same meshes as the light. This needs a mesh with the shape of the capture, like [member surface_shading], and uses 4 more bytes of video memory per splat. Only the two strongest lights at each place have a highlight. See also [member highlight_energy], [member highlight_roughness] and [member highlight_min_gloss], which can be changed without baking again.
+		</member>
+		<member name="bake_probe_spacing" type="float" setter="set_bake_probe_spacing" getter="get_bake_probe_spacing" default="0.5">
+			The distance between the points where the light that splats shine on other objects is baked, in meters. Lower values are more accurate close to the splats, but use more video memory: 8 times as much for half the distance. The distance is increased automatically if the capture is too large for it. If set to [code]0[/code], other objects don't receive light from the splats.
+			Points inside of walls and furniture use the light around them. This needs a mesh with the shape of the capture, whose front faces are visible from the inside of rooms.
 		</member>
 		<member name="bake_splat_shadows" type="bool" setter="set_bake_splat_shadows" getter="is_baking_splat_shadows" default="false">
 			If [code]true[/code], splats also cast shadows on other splats when baking light. This is slow, and less accurate than the shadows of a mesh with the shape of the capture. It's meant for captures that don't have such a mesh. If there is one, don't use both, as surfaces would be darker than they should.
@@ -52,6 +58,7 @@
 		</member>
 		<member name="baked_light_blend" type="float" setter="set_baked_light_blend" getter="get_baked_light_blend" default="0.0">
 			Fades from [member baked_light] at [code]0[/code] to [member second_baked_light] at [code]1[/code]. If one of them is empty, the original colors of the splats are used instead, multiplied by [member captured_light_color] and [member captured_light_energy]. Values between [code]0[/code] and [code]1[/code] are slightly slower to render.
+			This also fades the light that the splats shine on other objects.
 			[b]Note:[/b] This isn't affected by the lights in the scene, which have to be changed separately for other objects.
 		</member>
 		<member name="captured_light_color" type="Color" setter="set_captured_light_color" getter="get_captured_light_color" default="Color(1, 1, 1, 1)">

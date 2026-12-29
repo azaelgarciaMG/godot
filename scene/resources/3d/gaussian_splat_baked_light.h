@@ -32,7 +32,8 @@
 
 #include "scene/resources/3d/gaussian_splat_data.h"
 
-// The light of static lights on splats, see `RendererGaussianSplatStorage::PackedPaint`.
+// The light of static lights on splats, see `RendererGaussianSplatStorage::PackedPaint`. It also has the light that splats shine
+// on models, see `RendererGaussianSplatStorage::LightProbe`. If there were no static lights, that's the only one.
 class GaussianSplatBakedLight : public Resource {
 	GDCLASS(GaussianSplatBakedLight, Resource);
 
@@ -51,7 +52,13 @@ class GaussianSplatBakedLight : public Resource {
 	Vector<uint8_t> chunks;
 	Vector<uint8_t> highlight_lights; // Not compressed. Empty if there are no highlights.
 	Vector<uint8_t> highlights;
+	AABB probe_bounds;
+	Vector3i probe_size;
+	Vector<uint8_t> captured_probes;
+	Vector<uint8_t> lit_probes;
 
+	static bool _is_valid_probe_size(const Vector3i &p_size);
+	uint32_t _get_probe_count() const { return probe_size.x * probe_size.y * probe_size.z; }
 	void _set_data(const Dictionary &p_data);
 	Dictionary _get_data() const;
 
@@ -65,6 +72,11 @@ public:
 		Vector<uint8_t> sh;
 		Vector<uint8_t> chunks;
 		Vector<uint8_t> highlights; // Optional, for the same splats as the paint. Starts with the lights.
+		// Optional. How many probes there are along each axis, and the bounds from the first to the last one, in the space of the splats.
+		Vector3i probe_size;
+		AABB probe_bounds;
+		Vector<uint8_t> captured_probes; // The light of the original colors.
+		Vector<uint8_t> lit_probes; // The light of the splats with this paint. Empty if there is none.
 	};
 
 	Error set_packed_data(const Ref<GaussianSplatData> &p_source, const PackedData &p_data);
@@ -82,4 +94,7 @@ public:
 
 	GaussianSplatBakedLight();
 	~GaussianSplatBakedLight();
+
+private:
+	void _update_renderer(const PackedData &p_data);
 };

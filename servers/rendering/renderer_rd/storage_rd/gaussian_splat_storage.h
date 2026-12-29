@@ -55,6 +55,23 @@ public:
 		LocalVector<Chunk> chunks;
 	};
 
+	// A grid of `LightProbe`.
+	struct BakedProbes {
+		AABB bounds; // From the first to the last one, in the space of the splats.
+		Vector3i size;
+		// With one layer after the other along the last axis, which have 4 of the values of all probes.
+		RID captured_texture; // Light of the original colors. Null if there are no probes.
+		RID lit_texture; // Light of the splats with their baked light. Null if there is none.
+	};
+
+	// The light that an instance shines on models. While blending two baked lights, there is one for each of them.
+	struct ProbeVolume {
+		const BakedProbes *probes = nullptr;
+		RID texture;
+		Color light; // Multiplies it.
+		float weight = 0.0f;
+	};
+
 	struct BakedLight {
 		uint32_t splat_count = 0; // Of the cloud that it was made for.
 		int sh_degree = 0;
@@ -62,6 +79,7 @@ public:
 		RID paint_buffer;
 		RID highlight_buffer; // Null if there are none.
 		uint32_t highlight_light_count = 0;
+		BakedProbes probes; // Doesn't need the rest.
 		// Of the pieces.
 		RID splat_buffer;
 		RID sh_buffer;
@@ -98,7 +116,9 @@ private:
 	const PagedArray<RID> *visible_instances = nullptr;
 
 	void _clear_data(GaussianSplat *p_gaussian_splat);
-	void _clear_baked_light(BakedLight *p_baked_light);
+	void _clear_baked_light(BakedLight *p_baked_light); // Except for the probes.
+	static void _clear_probes(BakedProbes &p_probes);
+	static RID _create_probe_texture(const Vector<uint8_t> &p_probes, const Vector3i &p_size);
 
 	// How long it takes for chunks to appear once they are loaded, in seconds.
 	static constexpr float STREAM_FADE_TIME = 0.25f;
@@ -175,6 +195,7 @@ public:
 	virtual void gaussian_splat_baked_light_initialize(RID p_rid) override;
 	virtual void gaussian_splat_baked_light_free(RID p_rid) override;
 	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_highlights) override;
+	virtual void gaussian_splat_baked_light_set_probes(RID p_baked_light, const AABB &p_bounds, const Vector3i &p_size, const Vector<uint8_t> &p_captured, const Vector<uint8_t> &p_lit) override;
 
 	bool owns_baked_light(RID p_rid) const { return baked_light_owner.owns(p_rid); }
 	// Null if it can't be used for these splats.
@@ -196,6 +217,8 @@ public:
 	const Instance *get_instance(RID p_rid) const { return instance_owner.get_or_null(p_rid); }
 	// Of the last frame.
 	const Transform3D &gaussian_splat_instance_get_previous_transform(const Instance *p_instance) const;
+	// Returns how many there are.
+	int gaussian_splat_instance_get_probe_volumes(const Instance *p_instance, ProbeVolume (&r_volumes)[2]);
 	Dependency *gaussian_splat_get_dependency(RID p_gaussian_splat) const;
 
 	GaussianSplatStorage();

@@ -1677,6 +1677,21 @@
 				After them, there is a 32-bit integer for each splat with paint. From the lowest bit, it has the numbers of two lights with 8 bits each, starting at [code]1[/code] or [code]0[/code] if there is none, how much of each of them is visible with 5 bits each, and how glossy the splat is with 6 bits.
 			</description>
 		</method>
+		<method name="gaussian_splat_baked_light_set_probes">
+			<return type="void" />
+			<param index="0" name="baked_light" type="RID" />
+			<param index="1" name="bounds" type="AABB" />
+			<param index="2" name="size" type="Vector3i" />
+			<param index="3" name="captured" type="PackedByteArray" />
+			<param index="4" name="lit" type="PackedByteArray" default="PackedByteArray()" />
+			<description>
+				Replaces the light that Gaussian splats shine on other objects while they use this baked light. It's stored in a grid of probes, with [param size] of them along each axis, which has to be between [code]2[/code] and [code]256[/code]. [param bounds] goes from the first to the last probe, in the space of the splats. If [param size] is [constant Vector3i.ZERO], the light is removed.
+				[param captured] is the light of the original colors of the splats, which is multiplied by their captured light. [param lit] is the light of the splats with the paint from [method gaussian_splat_baked_light_set_data], and is used instead of [param captured] if there is one.
+				Both contain 56 bytes per probe, first along the X axis, then the Y axis and then the Z axis, with 28 half-precision floats each:
+				- Linear RGB colors of 9 terms. The light on a surface is the sum of the first one, and the others multiplied by [code]y[/code], [code]z[/code], [code]x[/code], [code]x * y[/code], [code]y * z[/code], [code]3 * z * z - 1[/code], [code]x * z[/code] and [code]x * x - y * y[/code], in that order. They are the components of the direction that the surface is facing, in the space of the splats.
+				- How much of the ambient light of the environment is hidden by the splats, between [code]0[/code] and [code]1[/code].
+			</description>
+		</method>
 		<method name="gaussian_splat_create">
 			<return type="RID" />
 			<description>

@@ -1762,6 +1762,10 @@ void fragment_shader(in SceneData scene_data) {
 			ambient_light = mix(ambient_light, cubemap_ambient * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix);
 		}
 	}
+
+	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SPLAT_PROBES)) {
+		ambient_light = splat_probes_compute(vertex, indirect_normal, ambient_light);
+	}
 #endif // USE_LIGHTMAP
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);

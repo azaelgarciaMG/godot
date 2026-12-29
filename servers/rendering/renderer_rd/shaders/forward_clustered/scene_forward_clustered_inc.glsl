@@ -176,6 +176,7 @@ layout(constant_id = 2) const bool sc_emulate_point_size = false;
 #define REFLECTION_MULTIPLIER 1.0
 
 #define SDFGI_MAX_CASCADES 8
+#define MAX_SPLAT_PROBE_VOLUMES 8
 
 /* Set 0: Base Pass (never changes) */
 
@@ -183,6 +184,7 @@ layout(constant_id = 2) const bool sc_emulate_point_size = false;
 
 layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 
+#define INSTANCE_FLAGS_USE_SPLAT_PROBES (1 << 0)
 #define INSTANCE_FLAGS_DYNAMIC (1 << 3)
 #define INSTANCE_FLAGS_NON_UNIFORM_SCALE (1 << 4)
 #define INSTANCE_FLAGS_USE_GI_BUFFERS (1 << 5)
@@ -326,6 +328,13 @@ layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 }
 scene_data_block;
 
+struct SplatProbeVolume {
+	mat3x4 xform; // From the view to the grid, where probes are at integers. Transposed.
+	mat3x4 normal_xform_and_size; // Same for normals. The last row is how many probes there are along each axis.
+	vec3 light; // Multiplies the light of the probes.
+	float weight;
+};
+
 struct ImplementationData {
 	uint cluster_shift;
 	uint cluster_width;
@@ -335,7 +344,7 @@ struct ImplementationData {
 	uint ss_effects_flags;
 	float ssao_light_affect;
 	float ssao_ao_affect;
-	uint pad1;
+	uint splat_probe_volume_count;
 
 	mat4 sdf_to_bounds;
 
@@ -349,6 +358,8 @@ struct ImplementationData {
 	float volumetric_fog_inv_length;
 	float volumetric_fog_detail_spread;
 	uint volumetric_fog_pad;
+
+	SplatProbeVolume splat_probe_volumes[MAX_SPLAT_PROBE_VOLUMES];
 };
 
 layout(set = 1, binding = 1, std140) uniform ImplementationDataBlock {
@@ -491,6 +502,8 @@ layout(set = 1, binding = 35) uniform texture2D ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
 #endif // USE_MULTIVIEW
+
+layout(set = 1, binding = 39) uniform texture3D splat_probe_textures[MAX_SPLAT_PROBE_VOLUMES];
 
 #endif
 

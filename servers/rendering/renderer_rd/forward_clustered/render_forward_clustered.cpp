@@ -1054,6 +1054,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 
 			} else {
+				if (inst->data->use_baked_light || inst->data->use_dynamic_gi) {
+					for (uint32_t j = 0; j < scene_state.ubo.splat_probe_volume_count; j++) {
+						if (scene_state.splat_probe_aabbs[j].intersects(inst->transformed_aabb)) {
+							flags |= INSTANCE_DATA_FLAG_USE_SPLAT_PROBES;
+							break;
+						}
+					}
+				}
+
 				if (p_using_opaque_gi) {
 					flags |= INSTANCE_DATA_FLAG_USE_GI_BUFFERS;
 				}
@@ -1225,6 +1234,67 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	if (p_render_list == RENDER_LIST_OPAQUE && lightmap_captures_used) {
 		RD::get_singleton()->buffer_update(scene_state.lightmap_capture_buffer, 0, sizeof(LightmapCaptureData) * lightmap_captures_used, scene_state.lightmap_captures);
+	}
+}
+
+void RenderForwardClustered::_setup_splat_probes(const RenderDataRD *p_render_data) {
+	uint32_t &volume_count = scene_state.ubo.splat_probe_volume_count;
+	volume_count = 0;
+
+	RendererRD::GaussianSplatStorage *storage = RendererRD::GaussianSplatStorage::get_singleton();
+	const PagedArray<RID> *visible_instances = storage->get_visible_instances();
+	if (visible_instances == nullptr) {
+		return;
+	}
+
+	// The closest ones, if there are too many.
+	const Transform3D &camera = p_render_data->scene_data->cam_transform;
+	float distances[SceneState::MAX_SPLAT_PROBE_VOLUMES];
+	for (uint64_t i = 0; i < visible_instances->size(); i++) {
+		const RendererRD::GaussianSplatStorage::Instance *instance = storage->get_instance((*visible_instances)[i]);
+		RendererRD::GaussianSplatStorage::ProbeVolume volumes[2];
+		const int instance_volume_count = instance ? storage->gaussian_splat_instance_get_probe_volumes(instance, volumes) : 0;
+		if (instance_volume_count == 0 || instance->transform.basis.determinant() == 0.0) {
+			continue;
+		}
+		const Transform3D to_splats = instance->transform.affine_inverse() * camera;
+		const Basis normal_to_splats = instance->transform.basis.orthonormalized().transposed() * camera.basis.orthonormalized();
+		for (int j = 0; j < instance_volume_count; j++) {
+			// The light fades out over the distance between two probes.
+			const RendererRD::GaussianSplatStorage::BakedProbes &probes = *volumes[j].probes;
+			const Vector3 spacing = probes.bounds.size / Vector3(probes.size - Vector3i(1, 1, 1));
+			const AABB aabb = instance->transform.xform(AABB(probes.bounds.position - spacing, probes.bounds.size + spacing * 2.0));
+			const float distance = camera.origin.distance_to(camera.origin.clamp(aabb.position, aabb.get_end()));
+			uint32_t index = volume_count;
+			while (index > 0 && distances[index - 1] > distance) {
+				index--;
+			}
+			if (index == SceneState::MAX_SPLAT_PROBE_VOLUMES) {
+				continue;
+			}
+			volume_count = MIN(volume_count + 1, SceneState::MAX_SPLAT_PROBE_VOLUMES);
+			for (uint32_t k = volume_count - 1; k > index; k--) {
+				distances[k] = distances[k - 1];
+				scene_state.splat_probe_textures[k] = scene_state.splat_probe_textures[k - 1];
+				scene_state.splat_probe_aabbs[k] = scene_state.splat_probe_aabbs[k - 1];
+				scene_state.ubo.splat_probe_volumes[k] = scene_state.ubo.splat_probe_volumes[k - 1];
+			}
+			distances[index] = distance;
+			scene_state.splat_probe_textures[index] = volumes[j].texture;
+			scene_state.splat_probe_aabbs[index] = aabb;
+
+			SceneState::SplatProbeVolume &volume = scene_state.ubo.splat_probe_volumes[index];
+			for (int k = 0; k < 3; k++) {
+				for (int l = 0; l < 3; l++) {
+					volume.xform[k * 4 + l] = to_splats.basis[k][l] / spacing[k];
+					volume.normal_xform_and_size[k * 4 + l] = normal_to_splats[k][l];
+				}
+				volume.xform[k * 4 + 3] = (to_splats.origin[k] - probes.bounds.position[k]) / spacing[k];
+				volume.normal_xform_and_size[k * 4 + 3] = probes.size[k];
+				volume.light[k] = volumes[j].light[k];
+			}
+			volume.weight = volumes[j].weight;
+		}
 	}
 }
 
@@ -1991,6 +2061,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
 	_setup_voxelgis(*p_render_data->voxel_gi_instances);
+	_setup_splat_probes(p_render_data);
 	uint32_t depth_prepass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
 
 	// May have changed due to the above (light buffer enlarged, as an example).
@@ -3911,6 +3982,16 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 
 		RID texture = sscs.is_valid() ? sscs : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK);
 		u.append_id(texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 39;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		const RID default_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
+		for (uint32_t i = 0; i < SceneState::MAX_SPLAT_PROBE_VOLUMES; i++) {
+			u.append_id(rb.is_valid() && i < scene_state.ubo.splat_probe_volume_count ? scene_state.splat_probe_textures[i] : default_texture);
+		}
 		uniforms.push_back(u);
 	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED

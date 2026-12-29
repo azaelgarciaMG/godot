@@ -36,6 +36,7 @@
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
 #include "core/math/vector2.h"
+#include "core/math/vector3i.h"
 #include "core/object/ref_counted.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
@@ -312,6 +313,18 @@ public:
 		return packed;
 	}
 
+	// The light that splats shine on models, at a point of a grid. White paint that faces a direction, in the space of the
+	// splats, is as bright as the sum of the first term, and the other ones multiplied by these, in this order:
+	// y, z, x, x * y, y * z, 3 * z * z - 1, x * z, x * x - y * y
+	static constexpr int PROBE_TERMS = 9;
+	struct LightProbe {
+		uint16_t light[PROBE_TERMS][3]; // RGB, as half floats.
+		uint16_t coverage; // As half float. How much of the surroundings are splats, the rest lets the light of the environment through.
+	};
+	static constexpr int PROBE_TEXELS = 7; // With 4 half floats each.
+	static_assert(sizeof(LightProbe) == PROBE_TEXELS * 4 * sizeof(uint16_t));
+	static constexpr int MAX_AXIS_PROBES = 256; // Limited by the size of 3D textures, which have the texels one after the other along the last axis.
+
 	virtual RID gaussian_splat_allocate() { return RID(); }
 	virtual void gaussian_splat_initialize(RID p_rid) {}
 	virtual void gaussian_splat_free(RID p_rid) {}
@@ -325,6 +338,7 @@ public:
 	virtual void gaussian_splat_baked_light_initialize(RID p_rid) {}
 	virtual void gaussian_splat_baked_light_free(RID p_rid) {}
 	virtual void gaussian_splat_baked_light_set_data(RID p_baked_light, int p_count, int p_sh_degree, const Vector<uint8_t> &p_paint, const Vector<uint8_t> &p_splats, const Vector<uint8_t> &p_sh, const Vector<uint8_t> &p_chunks, const Vector<uint8_t> &p_highlights) {}
+	virtual void gaussian_splat_baked_light_set_probes(RID p_baked_light, const AABB &p_bounds, const Vector3i &p_size, const Vector<uint8_t> &p_captured, const Vector<uint8_t> &p_lit) {}
 
 	virtual RID gaussian_splat_instance_create(RID p_gaussian_splat) { return RID(); }
 	virtual void gaussian_splat_instance_free(RID p_instance) {}

@@ -1,5 +1,46 @@
 // Functions related to gi/sdfgi for our forward renderer
 
+// Replaces ambient light by the light that Gaussian splats shine on models. See `RendererGaussianSplatStorage::LightProbe`.
+vec3 splat_probes_compute(vec3 position, vec3 normal, vec3 ambient) {
+	vec3 light = vec3(0.0);
+	float coverage = 0.0;
+	float total = 0.0;
+	for (uint i = 0; i < implementation_data.splat_probe_volume_count; i++) {
+		vec3 size = vec3(implementation_data.splat_probe_volumes[i].normal_xform_and_size[0].w, implementation_data.splat_probe_volumes[i].normal_xform_and_size[1].w, implementation_data.splat_probe_volumes[i].normal_xform_and_size[2].w);
+		vec3 grid_position = vec4(position, 1.0) * implementation_data.splat_probe_volumes[i].xform;
+		vec3 closest = clamp(grid_position, vec3(0.0), size - 1.0);
+		vec3 outside = abs(grid_position - closest);
+		float weight = 1.0 - max(outside.x, max(outside.y, outside.z));
+		if (weight <= 0.0) {
+			continue;
+		}
+		weight *= implementation_data.splat_probe_volumes[i].weight;
+
+		// There is one layer after the other, with 4 of the values of all probes in each.
+		vec3 uvw = (closest + 0.5) / vec3(size.xy, size.z * 7.0);
+		vec4 values[7];
+		for (int j = 0; j < 7; j++) {
+			values[j] = textureLod(sampler3D(splat_probe_textures[i], SAMPLER_LINEAR_CLAMP), vec3(uvw.xy, uvw.z + float(j) / 7.0), 0.0);
+		}
+		vec3 n = vec4(normal, 0.0) * implementation_data.splat_probe_volumes[i].normal_xform_and_size;
+		vec3 sum = values[0].rgb;
+		sum += vec3(values[0].a, values[1].rg) * n.y;
+		sum += vec3(values[1].ba, values[2].r) * n.z;
+		sum += values[2].gba * n.x;
+		sum += values[3].rgb * (n.x * n.y);
+		sum += vec3(values[3].a, values[4].rg) * (n.y * n.z);
+		sum += vec3(values[4].ba, values[5].r) * (3.0 * n.z * n.z - 1.0);
+		sum += values[5].gba * (n.x * n.z);
+		sum += values[6].rgb * (n.x * n.x - n.y * n.y);
+
+		light += max(sum, vec3(0.0)) * implementation_data.splat_probe_volumes[i].light * weight;
+		coverage += values[6].a * weight;
+		total += weight;
+	}
+	float normalization = 1.0 / max(total, 1.0);
+	return ambient * (1.0 - coverage * normalization) + light * normalization;
+}
+
 //standard voxel cone trace
 vec4 voxel_cone_trace(texture3D probe, vec3 cell_size, vec3 pos, vec3 direction, float tan_half_angle, float max_distance, float p_bias) {
 	float dist = p_bias;

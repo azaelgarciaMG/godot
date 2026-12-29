@@ -2841,6 +2841,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("gaussian_splat_set_data", "gaussian_splat", "count", "sh_degree", "splats", "sh", "aabb", "chunks"), &RenderingServer::gaussian_splat_set_data, DEFVAL(PackedByteArray()));
 	ClassDB::bind_method(D_METHOD("gaussian_splat_baked_light_create"), &RenderingServer::gaussian_splat_baked_light_create);
 	ClassDB::bind_method(D_METHOD("gaussian_splat_baked_light_set_data", "baked_light", "count", "sh_degree", "paint", "splats", "sh", "chunks", "highlights"), &RenderingServer::gaussian_splat_baked_light_set_data, DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()), DEFVAL(PackedByteArray()));
+	ClassDB::bind_method(D_METHOD("gaussian_splat_baked_light_set_probes", "baked_light", "bounds", "size", "captured", "lit"), &RenderingServer::gaussian_splat_baked_light_set_probes, DEFVAL(PackedByteArray()));
 
 	/* VISIBILITY NOTIFIER */
 
